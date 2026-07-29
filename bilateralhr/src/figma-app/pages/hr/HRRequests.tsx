@@ -23,6 +23,7 @@ import type { Employee, LeaveDay, Request, RequestMessage } from '../../types';
 import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { PageInfoButton } from '../../components/PageInfoButton';
 import { AeroIcon } from '../../components/AeroIcon';
+import { playAppSound } from '../../utils/sounds';
 
 type RequestTypeFilter = Request['type'] | 'all';
 const requestTypeFilterOptions: RequestTypeFilter[] = ['all', 'medical-leave', 'paid-leave', 'salary-raise', 'hr-message'];
@@ -108,8 +109,29 @@ export function HRRequests() {
 
   useEffect(() => {
     if (!messageRequest) return;
-    fetchRequestMessages(messageRequest.id).then(setMessageThread);
-  }, [messageRequest]);
+    const refreshedRequest = requests.find((request) => request.id === messageRequest.id);
+    if (refreshedRequest) setMessageRequest(refreshedRequest);
+  }, [requests, messageRequest?.id]);
+
+  useEffect(() => {
+    if (!messageRequest?.id) {
+      setMessageThread([]);
+      return;
+    }
+
+    let active = true;
+    const loadMessages = async () => {
+      const items = await fetchRequestMessages(messageRequest.id);
+      if (active) setMessageThread(items);
+    };
+
+    loadMessages();
+    const unsubscribe = subscribeToDataChanges(loadMessages);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [messageRequest?.id]);
 
   const openPaidLeaveCalendar = (request: Request) => {
     const requestedDates = request.approvedDates?.length
@@ -152,14 +174,17 @@ export function HRRequests() {
         type: requestTypeLabel(overlap.request.type),
         status: overlap.request.status === 'in_review' ? t('inReview') : overlap.request.status === 'approved' ? t('approved') : t('pending'),
       }));
+      playAppSound('actionFailed');
       return;
     }
 
     try {
       await updateRequestStatus(request.id, 'approved');
       await loadRequestData();
+      playAppSound('actionCompleted');
     } catch (error) {
       setRequestActionError(error instanceof Error ? error.message : t('requestSubmitFailed'));
+      playAppSound('actionFailed');
     }
   };
 
@@ -168,6 +193,7 @@ export function HRRequests() {
     setCalendarError('');
     if (selectedDates.length === 0) {
       setCalendarError(t('selectAtLeastOneDay'));
+      playAppSound('actionFailed');
       return;
     }
 
@@ -178,14 +204,17 @@ export function HRRequests() {
         type: requestTypeLabel(overlap.request.type),
         status: overlap.request.status === 'in_review' ? t('inReview') : overlap.request.status === 'approved' ? t('approved') : t('pending'),
       }));
+      playAppSound('actionFailed');
       return;
     }
 
     try {
       await updateRequestStatus(calendarRequest.id, 'approved', { approvedDates: selectedDates });
+      playAppSound('actionCompleted');
       closePaidLeaveCalendar();
     } catch (error) {
       setCalendarError(error instanceof Error ? error.message : t('requestSubmitFailed'));
+      playAppSound('actionFailed');
     }
   };
 
@@ -215,8 +244,10 @@ export function HRRequests() {
       setMessageReply('');
       setMessageThread(await fetchRequestMessages(messageRequest.id));
       await loadRequestData();
+      playAppSound('actionCompleted');
     } catch (error) {
       setMessageActionError(error instanceof Error ? error.message : t('messageSendFailed'));
+      playAppSound('actionFailed');
     } finally {
       setIsMessageSubmitting(false);
     }
@@ -231,8 +262,10 @@ export function HRRequests() {
       setMessageRequest(null);
       setMessageThread([]);
       await loadRequestData();
+      playAppSound('actionCompleted');
     } catch (error) {
       setMessageActionError(error instanceof Error ? error.message : t('messageCloseFailed'));
+      playAppSound('actionFailed');
     } finally {
       setIsMessageSubmitting(false);
     }
@@ -249,23 +282,30 @@ export function HRRequests() {
     setRejectionError('');
     if (!rejectionReason.trim()) {
       setRejectionError(t('rejectionReasonRequired'));
+      playAppSound('actionFailed');
       return;
     }
     if (selectedRequest) {
-      if (selectedRequest.type === 'salary-raise') {
-        await resolveSalaryRaiseRequest(selectedRequest.id, 'rejected', {
-          rejectionReason,
-        });
-      } else {
-        await updateRequestStatus(selectedRequest.id, 'rejected', {
-          rejectionReason,
-        });
+      try {
+        if (selectedRequest.type === 'salary-raise') {
+          await resolveSalaryRaiseRequest(selectedRequest.id, 'rejected', {
+            rejectionReason,
+          });
+        } else {
+          await updateRequestStatus(selectedRequest.id, 'rejected', {
+            rejectionReason,
+          });
+        }
+        setShowRejectModal(false);
+        setRejectionReason('');
+        setSelectedRequest(null);
+        setSalaryRequest(null);
+        await loadRequestData();
+        playAppSound('actionCompleted');
+      } catch (error) {
+        setRejectionError(error instanceof Error ? error.message : t('requestSubmitFailed'));
+        playAppSound('actionFailed');
       }
-      setShowRejectModal(false);
-      setRejectionReason('');
-      setSelectedRequest(null);
-      setSalaryRequest(null);
-      await loadRequestData();
     }
   };
 
@@ -291,8 +331,10 @@ export function HRRequests() {
       await loadRequestData();
       const refreshedRequest = (await fetchRequests()).find((request) => request.id === salaryRequest.id);
       if (refreshedRequest) setSalaryRequest(refreshedRequest);
+      playAppSound('actionCompleted');
     } catch (error) {
       setSalaryActionError(error instanceof Error ? error.message : t('salaryReviewRequestFailed'));
+      playAppSound('actionFailed');
     }
   };
 
@@ -306,8 +348,10 @@ export function HRRequests() {
       });
       setSalaryRequest(null);
       await loadRequestData();
+      playAppSound('actionCompleted');
     } catch (error) {
       setSalaryActionError(error instanceof Error ? error.message : t('salaryApprovalFailed'));
+      playAppSound('actionFailed');
     }
   };
 

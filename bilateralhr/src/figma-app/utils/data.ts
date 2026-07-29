@@ -1,6 +1,6 @@
 ﻿import { formatDistanceToNowStrict } from 'date-fns';
 import { createClient } from '@/src/lib/local-api/client';
-import type { Announcement, AttendanceRecord, Department, Employee, EmployeeDocument, EmployeeStatus, EmployeeWorkSchedule, HRReports, LeaveDay, ManagerAttendanceOverview, ManagerReport, ManagerReportType, Notification, Request, RequestMessage, WorkTimeException } from '../types';
+import type { Announcement, AttendanceRecord, Department, Employee, EmployeeDocument, EmployeeStatus, EmployeeWorkSchedule, HRReports, LeaveDay, ManagerAttendanceOverview, ManagerReport, ManagerReportType, Notification, Request, RequestMessage, UserRole, WorkTimeException } from '../types';
 import { findLeaveDateOverlap, getLeaveDateRange, getLeaveDates } from './leaveRules';
 import { resolveProfilePicture } from './profilePictures';
 
@@ -400,25 +400,25 @@ function splitName(fullName: string) {
   };
 }
 
-async function fetchProfiles(): Promise<Array<Record<string, any>>> {
+async function fetchProfiles(): Promise<Array<Record<string, unknown>>> {
   const { data, error } = await localApi
     .from('profiles')
     .select('id, email, full_name, role, avatar_url');
 
   if (error) return [];
-  return (data ?? []) as Array<Record<string, any>>;
+  return (data ?? []) as Array<Record<string, unknown>>;
 }
 
-async function fetchEmployeeRows(): Promise<Array<Record<string, any>>> {
+async function fetchEmployeeRows(): Promise<Array<Record<string, unknown>>> {
   const { data, error } = await localApi
     .from('employees')
-    .select('id, employee_code, profile_id, first_name, last_name, email, cnp, phone, address, position, salary_gross, salary_net, hire_date, contract_type, work_norm_hours, annual_leave_days, manager_id, department_id, status');
+    .select('id, employee_code, profile_id, first_name, last_name, email, cnp, phone, address, position, salary_gross, salary_net, hire_date, work_norm_hours, annual_leave_days, manager_id, department_id, status');
 
   if (error) {
     return [];
   }
 
-  return (data ?? []) as Array<Record<string, any>>;
+  return (data ?? []) as Array<Record<string, unknown>>;
 }
 
 async function fetchProfileIdForEmployee(employeeId?: string) {
@@ -463,37 +463,39 @@ export async function fetchEmployees(): Promise<Employee[]> {
   const employeeNamesById = new Map(
     employeeRows.map((employee) => [
       String(employee.id),
-      `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim() || employee.email,
+      `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim() || String(employee.email ?? ''),
     ]),
   );
 
   return employeeRows.map((employee) => {
     const profile = employee.profile_id ? profilesById.get(String(employee.profile_id)) : undefined;
-    const fullName = `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim() || profile?.full_name || employee.email;
+    const fullName = `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim() || String(profile?.full_name ?? employee.email ?? '');
+    const hireDate = String(employee.hire_date ?? '');
+    const role = String(profile?.role ?? '');
+    const avatarUrl = profile?.avatar_url ? String(profile.avatar_url) : undefined;
 
     return {
       id: String(employee.id),
       employeeCode: employee.employee_code ? String(employee.employee_code) : undefined,
       name: fullName,
-      email: employee.email,
+      email: String(employee.email ?? ''),
       cnp: employee.cnp ? String(employee.cnp) : undefined,
       phone: employee.phone ? String(employee.phone) : undefined,
       address: employee.address ? String(employee.address) : undefined,
       departmentId: employee.department_id ? String(employee.department_id) : undefined,
-      department: departmentsById.get(String(employee.department_id)) || 'Unassigned',
+      department: departmentsById.get(String(employee.department_id)) || 'noDepartment',
       position: employee.position ? String(employee.position) : undefined,
       salary: Number(employee.salary_gross ?? 0),
       salaryNet: employee.salary_net === null || employee.salary_net === undefined ? undefined : Number(employee.salary_net),
-      hireDate: employee.hire_date,
-      updatedAt: readEmployeeUpdatedAt(String(employee.id)) || employee.hire_date,
-      contractType: employee.contract_type ? String(employee.contract_type) : undefined,
+      hireDate,
+      updatedAt: readEmployeeUpdatedAt(String(employee.id)) || hireDate,
       workNormHours: employee.work_norm_hours === null || employee.work_norm_hours === undefined ? undefined : Number(employee.work_norm_hours),
       annualLeaveDays: employee.annual_leave_days === null || employee.annual_leave_days === undefined ? undefined : Number(employee.annual_leave_days),
       managerId: employee.manager_id ? String(employee.manager_id) : undefined,
       managerName: employee.manager_id ? employeeNamesById.get(String(employee.manager_id)) : undefined,
       profileId: employee.profile_id ? String(employee.profile_id) : undefined,
-      avatarUrl: resolveProfilePicture(profile?.avatar_url, String(employee.id), employee.profile_id ? String(employee.profile_id) : undefined),
-      role: profile?.role,
+      avatarUrl: resolveProfilePicture(avatarUrl, String(employee.id), employee.profile_id ? String(employee.profile_id) : undefined),
+      role: ['hr', 'employee', 'manager'].includes(role) ? role as UserRole : undefined,
       status: (['default', 'active', 'fired', 'suspended'].includes(String(employee.status ?? 'default').toLowerCase())
         ? String(employee.status ?? 'default').toLowerCase()
         : 'default') as EmployeeStatus,
@@ -596,16 +598,83 @@ function mapEmployeeWorkSchedule(record: Record<string, unknown>): EmployeeWorkS
   };
 }
 
+const defaultWeeklySchedule: EmployeeWorkSchedule['weeklySchedule'] = {
+  '1': { startTime: '09:00' },
+  '2': { startTime: '09:00' },
+  '3': { startTime: '09:00' },
+  '4': { startTime: '09:00' },
+  '5': { startTime: '09:00' },
+};
+
+function weekdayKey(date: string) {
+  const weekday = new Date(`${date}T12:00:00`).getDay();
+  return weekday === 0 ? '7' : String(weekday);
+}
+
+function calendarDayDifference(from: string, to: string) {
+  const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
+  const [toYear, toMonth, toDay] = to.split('-').map(Number);
+  return Math.floor((Date.UTC(toYear, toMonth - 1, toDay) - Date.UTC(fromYear, fromMonth - 1, fromDay)) / 86_400_000);
+}
+
+function isScheduledAnnualLeaveDay(schedule: EmployeeWorkSchedule | undefined, date: string) {
+  if (!schedule) {
+    return Boolean(defaultWeeklySchedule[weekdayKey(date)]);
+  }
+
+  if (schedule.mode === 'rotating') {
+    if (!schedule.rotationAnchorDate || date < schedule.rotationAnchorDate) return false;
+    const cycleLength = schedule.rotationWorkDays + schedule.rotationOffDays;
+    if (cycleLength <= 0) return false;
+    return calendarDayDifference(schedule.rotationAnchorDate, date) % cycleLength < schedule.rotationWorkDays;
+  }
+
+  return Boolean(schedule.weeklySchedule[weekdayKey(date)]);
+}
+
+async function fetchEmployeeWorkScheduleForBalance(employeeId: string) {
+  const { data, error } = await localApi
+    .from('employee_work_schedules')
+    .select('employee_id, mode, weekly_schedule, shift_definitions, effective_from, rotation_anchor_date, rotation_work_days, rotation_off_days, rotation_start_time')
+    .eq('employee_id', employeeId);
+
+  if (error || !data?.[0]) return undefined;
+  return mapEmployeeWorkSchedule(data[0]);
+}
+
+export async function countAnnualLeaveChargeableDays(employeeId: string, dates: string[]) {
+  const uniqueDates = Array.from(new Set(dates)).sort();
+  if (uniqueDates.length === 0) return 0;
+
+  const schedule = await fetchEmployeeWorkScheduleForBalance(employeeId);
+  return uniqueDates.filter((date) => isScheduledAnnualLeaveDay(schedule, date)).length;
+}
+
 function mapWorkTimeException(record: Record<string, unknown>): WorkTimeException {
+  const reason = record.reason ? normalizeWorkTimeExceptionReason(String(record.reason).replace(/^\[AUTO\]\s*/, '')) : undefined;
   return {
     id: String(record.id),
     employeeId: String(record.employee_id),
     type: record.type === 'late_arrival' ? 'late_arrival' : 'unmotivated_absence',
     exceptionDate: safeDateOnly(record.exception_date) ?? '',
     hours: Number(record.hours ?? 0),
-    reason: record.reason ? String(record.reason).replace(/^\[AUTO\]\s*/, '') : undefined,
+    reason,
     status: String(record.status ?? 'closed'),
   };
+}
+
+function normalizeWorkTimeExceptionReason(reason: string) {
+  const lateArrival = reason.match(/^Check-in was recorded (.+) minute\(s\) after (.+)\.$/);
+  if (lateArrival) {
+    return `Intrarea a fost înregistrată cu ${lateArrival[1]} minut(e) după ${lateArrival[2]}.`;
+  }
+
+  const absence = reason.match(/^No check-in was recorded for the scheduled workday starting at (.+)\.$/);
+  if (absence) {
+    return `Nu a fost înregistrată intrarea pentru ziua de lucru programată să înceapă la ${absence[1]}.`;
+  }
+
+  return reason;
 }
 
 export async function fetchEmployeeWorkSchedule(employeeId: string) {
@@ -703,50 +772,55 @@ export async function downloadManagerReport(
 
 const toNumber = (value: unknown) => Number(value ?? 0) || 0;
 const toOptionalString = (value: unknown) => value ? String(value) : undefined;
+const toRows = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object' && !Array.isArray(row)) : [];
+const toRecord = (value: unknown): Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 export async function fetchHrReports(year: number): Promise<HRReports> {
-  const payload = await authenticatedRequest<Record<string, any>>(`/api/hr/reports?year=${encodeURIComponent(year)}`);
+  const payload = await authenticatedRequest<Record<string, unknown>>(`/api/hr/reports?year=${encodeURIComponent(year)}`);
+  const salaryStats = toRecord(payload.salaryStats);
 
   return {
     year: Number(payload.year ?? year),
-    monthlyNewHires: (payload.monthlyNewHires ?? []).map((row: Record<string, unknown>) => ({
+    monthlyNewHires: toRows(payload.monthlyNewHires).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       hires: toNumber(row.hires),
     })),
-    employeeEvolution: (payload.employeeEvolution ?? []).map((row: Record<string, unknown>) => ({
+    employeeEvolution: toRows(payload.employeeEvolution).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       total: toNumber(row.total),
     })),
-    departmentDistribution: (payload.departmentDistribution ?? []).map((row: Record<string, unknown>) => ({
+    departmentDistribution: toRows(payload.departmentDistribution).map((row) => ({
       department: String(row.department ?? ''),
       employees: toNumber(row.employees),
     })),
-    tenureDistribution: (payload.tenureDistribution ?? []).map((row: Record<string, unknown>) => ({
+    tenureDistribution: toRows(payload.tenureDistribution).map((row) => ({
       bucket: String(row.bucket ?? ''),
       employees: toNumber(row.employees),
     })),
-    monthlySalaryCosts: (payload.monthlySalaryCosts ?? []).map((row: Record<string, unknown>) => ({
+    monthlySalaryCosts: toRows(payload.monthlySalaryCosts).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       gross: toNumber(row.gross),
       net: toNumber(row.net),
     })),
-    averageSalaryByDepartment: (payload.averageSalaryByDepartment ?? []).map((row: Record<string, unknown>) => ({
+    averageSalaryByDepartment: toRows(payload.averageSalaryByDepartment).map((row) => ({
       department: String(row.department ?? ''),
       gross: toNumber(row.gross),
       net: toNumber(row.net),
     })),
     salaryStats: {
-      minGross: toNumber(payload.salaryStats?.min_gross),
-      maxGross: toNumber(payload.salaryStats?.max_gross),
-      medianGross: toNumber(payload.salaryStats?.median_gross),
-      minNet: toNumber(payload.salaryStats?.min_net),
-      maxNet: toNumber(payload.salaryStats?.max_net),
-      medianNet: toNumber(payload.salaryStats?.median_net),
+      minGross: toNumber(salaryStats.min_gross),
+      maxGross: toNumber(salaryStats.max_gross),
+      medianGross: toNumber(salaryStats.median_gross),
+      minNet: toNumber(salaryStats.min_net),
+      maxNet: toNumber(salaryStats.max_net),
+      medianNet: toNumber(salaryStats.median_net),
     },
-    leaveBalances: (payload.leaveBalances ?? []).map((row: Record<string, unknown>) => ({
+    leaveBalances: toRows(payload.leaveBalances).map((row) => ({
       id: String(row.id ?? ''),
       employeeCode: toOptionalString(row.employee_code),
       employee: String(row.employee ?? ''),
@@ -754,42 +828,42 @@ export async function fetchHrReports(year: number): Promise<HRReports> {
       usedDays: toNumber(row.used_days),
       remainingDays: toNumber(row.remaining_days),
     })),
-    monthlyLeaveUsage: (payload.monthlyLeaveUsage ?? []).map((row: Record<string, unknown>) => ({
+    monthlyLeaveUsage: toRows(payload.monthlyLeaveUsage).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       paid: toNumber(row.paid),
       medical: toNumber(row.medical),
       total: toNumber(row.total),
     })),
-    requestResolutionTime: (payload.requestResolutionTime ?? []).map((row: Record<string, unknown>) => ({
+    requestResolutionTime: toRows(payload.requestResolutionTime).map((row) => ({
       type: String(row.type ?? ''),
       days: toNumber(row.days),
       resolved: toNumber(row.resolved),
     })),
-    busiestLeavePeriods: (payload.busiestLeavePeriods ?? []).map((row: Record<string, unknown>) => ({
+    busiestLeavePeriods: toRows(payload.busiestLeavePeriods).map((row) => ({
       date: safeDateOnly(row.leave_date) ?? '',
       employees: toNumber(row.employees),
       paid: toNumber(row.paid),
       medical: toNumber(row.medical),
     })),
-    workedHoursByEmployee: (payload.workedHoursByEmployee ?? []).map((row: Record<string, unknown>) => ({
+    workedHoursByEmployee: toRows(payload.workedHoursByEmployee).map((row) => ({
       id: String(row.id ?? ''),
       employeeCode: toOptionalString(row.employee_code),
       employee: String(row.employee ?? ''),
       department: String(row.department ?? ''),
       hours: toNumber(row.hours),
     })),
-    workedHoursByDepartment: (payload.workedHoursByDepartment ?? []).map((row: Record<string, unknown>) => ({
+    workedHoursByDepartment: toRows(payload.workedHoursByDepartment).map((row) => ({
       department: String(row.department ?? ''),
       hours: toNumber(row.hours),
     })),
-    overtimeMonthly: (payload.overtimeMonthly ?? []).map((row: Record<string, unknown>) => ({
+    overtimeMonthly: toRows(payload.overtimeMonthly).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       total: toNumber(row.total),
       approved: toNumber(row.approved),
     })),
-    absencesMonthly: (payload.absencesMonthly ?? []).map((row: Record<string, unknown>) => ({
+    absencesMonthly: toRows(payload.absencesMonthly).map((row) => ({
       month: toNumber(row.month),
       label: String(row.label ?? ''),
       absences: toNumber(row.absences),
@@ -1457,51 +1531,19 @@ export async function proposeRequestDates(
 }
 
 export async function acceptRequestProposal(requestId: string) {
-  const currentRequests = await fetchRequests();
-  const currentRequest = currentRequests.find((request) => request.id === requestId);
-
-  if (!currentRequest) {
-    throw new Error('Request not found.');
-  }
-
-  const dates = currentRequest.approvedDates?.length
-    ? currentRequest.approvedDates
-    : getDateRange(currentRequest.startDate, currentRequest.endDate);
-
-  await updateRequestStatus(requestId, 'approved', {
-    approvedDates: dates,
-    suppressEmployeeNotification: true,
+  await authenticatedRequest(`/api/requests/${encodeURIComponent(requestId)}/proposal-response`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'accept' }),
   });
-
-  const managerProfileId = await fetchProfileIdForEmployee(currentRequest.managerId);
-  await persistRequestNotification({
-    recipientProfileId: managerProfileId,
-    title: 'Proposal accepted',
-    body: `${currentRequest.employeeName} accepted the proposed leave dates.`,
-    relatedRequestId: requestId,
-  });
+  emitDataChange();
 }
 
 export async function rejectRequestProposal(requestId: string) {
-  const currentRequests = await fetchRequests();
-  const currentRequest = currentRequests.find((request) => request.id === requestId);
-
-  if (!currentRequest) {
-    throw new Error('Request not found.');
-  }
-
-  await updateRequestStatus(requestId, 'rejected', {
-    rejectionReason: 'Employee rejected the manager proposal.',
-    suppressEmployeeNotification: true,
+  await authenticatedRequest(`/api/requests/${encodeURIComponent(requestId)}/proposal-response`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'reject' }),
   });
-
-  const managerProfileId = await fetchProfileIdForEmployee(currentRequest.managerId);
-  await persistRequestNotification({
-    recipientProfileId: managerProfileId,
-    title: 'Proposal rejected',
-    body: `${currentRequest.employeeName} rejected the proposed leave dates.`,
-    relatedRequestId: requestId,
-  });
+  emitDataChange();
 }
 
 export async function requestSalaryRaiseManagerReview(requestId: string) {
@@ -2148,7 +2190,7 @@ export async function fetchAnnualLeaveBalance(
   const [employees, requests] = await Promise.all([fetchEmployees(), fetchRequests()]);
   const employee = employees.find((item) => item.id === employeeId);
   const totalDays = employee?.annualLeaveDays ?? 20;
-  const usedDays = new Set(
+  const usedDates = Array.from(new Set(
     requests
       .filter((request) =>
         request.employeeId === employeeId &&
@@ -2157,7 +2199,8 @@ export async function fetchAnnualLeaveBalance(
       )
       .flatMap((request) => getLeaveDates(request))
       .filter((date) => date.startsWith(`${year}-`)),
-  ).size;
+  ));
+  const usedDays = await countAnnualLeaveChargeableDays(employeeId, usedDates);
 
   return {
     totalDays,
@@ -2177,9 +2220,10 @@ async function assertEnoughAnnualLeaveDays(employeeId: string, dates: string[]) 
 
   for (const [year, requestedDates] of datesByYear) {
     const balance = await fetchAnnualLeaveBalance(employeeId, year);
-    if (requestedDates.length > balance.remainingDays) {
+    const requestedChargeableDays = await countAnnualLeaveChargeableDays(employeeId, requestedDates);
+    if (requestedChargeableDays > balance.remainingDays) {
       throw new Error(
-        `You selected ${requestedDates.length} day(s), but only ${balance.remainingDays} annual leave day(s) are available for ${year}.`,
+        `You selected ${requestedChargeableDays} annual leave day(s), but only ${balance.remainingDays} annual leave day(s) are available for ${year}.`,
       );
     }
   }

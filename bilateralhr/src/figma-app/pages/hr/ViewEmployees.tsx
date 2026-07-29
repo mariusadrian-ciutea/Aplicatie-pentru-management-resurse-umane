@@ -9,6 +9,7 @@ import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { EmployeeScheduleModal } from '../../components/EmployeeScheduleModal';
 import { EmployeeDocumentsModal } from '../../components/EmployeeDocumentsModal';
 import { PageInfoButton } from '../../components/PageInfoButton';
+import { playAppSound } from '../../utils/sounds';
 
 type EditForm = {
   firstName: string;
@@ -28,6 +29,12 @@ type EditForm = {
 
 type SortBy = 'name' | 'updatedAt' | 'hireDate' | 'salary';
 type SortDirection = 'asc' | 'desc';
+type SalaryFilterType = 'gross' | 'net';
+type EmployeeStatusFilter = 'active' | 'suspended' | 'fired';
+
+const employeeStatusFilters: EmployeeStatusFilter[] = ['active', 'suspended', 'fired'];
+const isEmployeeStatusFilter = (status: Employee['status']): status is EmployeeStatusFilter =>
+  employeeStatusFilters.includes(status as EmployeeStatusFilter);
 
 export function ViewEmployees() {
   const { t, formatDate } = useLanguage();
@@ -36,8 +43,10 @@ export function ViewEmployees() {
   const [selectedDepartment, setSelectedDepartment] = useState('');
   const [salaryMin, setSalaryMin] = useState('');
   const [salaryMax, setSalaryMax] = useState('');
+  const [salaryFilterType, setSalaryFilterType] = useState<SalaryFilterType>('gross');
   const [sortBy, setSortBy] = useState<SortBy>('name');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  const [visibleStatuses, setVisibleStatuses] = useState<EmployeeStatusFilter[]>(['active']);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [availableLoginAccounts, setAvailableLoginAccounts] = useState<AvailableLoginAccount[]>([]);
@@ -90,19 +99,24 @@ export function ViewEmployees() {
 
   const salaryMinBase = salaryMin ? toBaseCurrency(Number(salaryMin)) : undefined;
   const salaryMaxBase = salaryMax ? toBaseCurrency(Number(salaryMax)) : undefined;
+  const employeeSalaryForFilter = (employee: Employee) =>
+    salaryFilterType === 'gross' ? employee.salary : employee.salaryNet ?? 0;
   const editableMoneyValue = (amount: number) => {
     const value = toDisplayCurrency(amount);
     return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, '');
   };
 
   const filteredEmployees = employees.filter(emp => {
+    const selectedSalary = employeeSalaryForFilter(emp);
+    const matchesEmploymentStatus = isEmployeeStatusFilter(emp.status) && visibleStatuses.includes(emp.status);
     const matchesSearch = emp.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          emp.id.includes(searchQuery) ||
                          (emp.employeeCode ?? '').toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesDept = !selectedDepartment || emp.department === selectedDepartment;
-    const matchesSalary = (salaryMinBase === undefined || emp.salary >= salaryMinBase) &&
-                         (salaryMaxBase === undefined || emp.salary <= salaryMaxBase);
-    return matchesSearch && matchesDept && matchesSalary;
+    const matchesDept = !selectedDepartment
+      || (selectedDepartment === '__none__' ? !emp.departmentId : emp.department === selectedDepartment);
+    const matchesSalary = (salaryMinBase === undefined || selectedSalary >= salaryMinBase) &&
+                         (salaryMaxBase === undefined || selectedSalary <= salaryMaxBase);
+    return matchesEmploymentStatus && matchesSearch && matchesDept && matchesSalary;
   });
 
   const sortedEmployees = [...filteredEmployees].sort((a, b) => {
@@ -112,7 +126,7 @@ export function ViewEmployees() {
     if (sortBy === 'name') {
       comparison = a.name.localeCompare(b.name);
     } else if (sortBy === 'salary') {
-      comparison = a.salary - b.salary;
+      comparison = employeeSalaryForFilter(a) - employeeSalaryForFilter(b);
     } else if (sortBy === 'hireDate') {
       comparison = new Date(a.hireDate).getTime() - new Date(b.hireDate).getTime();
     } else {
@@ -121,6 +135,14 @@ export function ViewEmployees() {
 
     return comparison * direction;
   });
+
+  const toggleStatusFilter = (status: EmployeeStatusFilter) => {
+    setVisibleStatuses((current) =>
+      current.includes(status)
+        ? current.filter((item) => item !== status)
+        : [...current, status],
+    );
+  };
 
   const openEditEmployee = (employee: Employee) => {
     const { firstName, lastName } = splitEmployeeName(employee.name);
@@ -224,38 +246,68 @@ export function ViewEmployees() {
   const handleSaveEmployee = async (e) => {
     e.preventDefault();
     if (!editingEmployee) return;
+    const grossSalary = Number(editForm.salaryGross);
+    const taxRate = Number(editForm.salaryTaxRate);
+    const workNormHours = Number(editForm.workNormHours);
+    const annualLeaveDays = Number(editForm.annualLeaveDays);
 
-    await updateEmployee(editingEmployee.id, {
-      firstName: editForm.firstName.trim(),
-      lastName: editForm.lastName.trim(),
-      email: editForm.email.trim(),
-      ...(editingEmployee.profileId ? { profileId: editingEmployee.profileId } : {}),
-      ...(editForm.departmentId === '__none__'
-        ? { departmentId: null }
-        : editForm.departmentId
-        ? { departmentId: editForm.departmentId }
-        : {}),
-      position: editForm.position.trim(),
-      status: editForm.status as 'active' | 'fired' | 'suspended',
-      salaryGross: toBaseCurrency(Number(editForm.salaryGross)),
-      salaryNet: toBaseCurrency(Math.round(editSalaryNet * 100) / 100),
-      workNormHours: Number(editForm.workNormHours),
-      hireDate: editForm.hireDate,
-      annualLeaveDays: Number(editForm.annualLeaveDays),
-      managerId: editForm.managerId.trim(),
-    });
-    if (!editingEmployee.profileId && editLoginMode === 'attach') {
-      await attachEmployeeLoginAccount(editingEmployee.id, {
-        loginMode: 'attach',
-        existingProfileId: editExistingProfileId,
-      });
-    } else if (!editingEmployee.profileId && editLoginMode === 'create') {
-      await attachEmployeeLoginAccount(editingEmployee.id, {
-        loginMode: 'create',
-        temporaryPassword: editTemporaryPassword,
-      });
+    if (
+      !editForm.firstName.trim() ||
+      !editForm.email.trim() ||
+      !editForm.position.trim() ||
+      !editForm.hireDate ||
+      !Number.isFinite(grossSalary) ||
+      grossSalary <= 0 ||
+      !Number.isFinite(taxRate) ||
+      taxRate < 0 ||
+      taxRate > 100 ||
+      !Number.isFinite(workNormHours) ||
+      workNormHours <= 0 ||
+      workNormHours > 24 ||
+      !Number.isFinite(annualLeaveDays) ||
+      annualLeaveDays < 0 ||
+      (!editingEmployee.profileId && editLoginMode === 'attach' && !editExistingProfileId) ||
+      (!editingEmployee.profileId && editLoginMode === 'create' && editTemporaryPassword.length < 6)
+    ) {
+      playAppSound('actionFailed');
+      return;
     }
-    setEditingEmployee(null);
+
+    try {
+      await updateEmployee(editingEmployee.id, {
+        firstName: editForm.firstName.trim(),
+        lastName: editForm.lastName.trim(),
+        email: editForm.email.trim(),
+        ...(editingEmployee.profileId ? { profileId: editingEmployee.profileId } : {}),
+        ...(editForm.departmentId === '__none__'
+          ? { departmentId: null }
+          : editForm.departmentId
+          ? { departmentId: editForm.departmentId }
+          : {}),
+        position: editForm.position.trim(),
+        status: editForm.status as 'active' | 'fired' | 'suspended',
+        salaryGross: toBaseCurrency(grossSalary),
+        salaryNet: toBaseCurrency(Math.round(editSalaryNet * 100) / 100),
+        workNormHours,
+        hireDate: editForm.hireDate,
+        annualLeaveDays,
+        managerId: editForm.managerId.trim(),
+      });
+      if (!editingEmployee.profileId && editLoginMode === 'attach') {
+        await attachEmployeeLoginAccount(editingEmployee.id, {
+          loginMode: 'attach',
+          existingProfileId: editExistingProfileId,
+        });
+      } else if (!editingEmployee.profileId && editLoginMode === 'create') {
+        await attachEmployeeLoginAccount(editingEmployee.id, {
+          loginMode: 'create',
+          temporaryPassword: editTemporaryPassword,
+        });
+      }
+      setEditingEmployee(null);
+    } catch {
+      playAppSound('actionFailed');
+    }
   };
 
   return (
@@ -271,8 +323,8 @@ export function ViewEmployees() {
           </div>
           <h3 className="font-bold text-cyan-800 dark:text-cyan-200">{t('filters')}</h3>
         </div>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-7">
-          <div className="relative lg:col-span-2">
+        <div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(180px,1.05fr)_minmax(140px,0.85fr)_minmax(245px,1.25fr)_minmax(135px,0.8fr)_minmax(112px,0.68fr)_122px]">
+          <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-cyan-600 dark:text-cyan-400" />
             <input
               type="text"
@@ -288,24 +340,49 @@ export function ViewEmployees() {
             className="aero-input"
           >
             <option value="">{t('allDepartments')}</option>
+            <option value="__none__">{t('noDepartment')}</option>
             {departments.map((dept) => (
               <option key={dept.id} value={dept.name}>{dept.name}</option>
             ))}
           </select>
-          <input
-            type="number"
-            value={salaryMin}
-            onChange={(e) => setSalaryMin(e.target.value)}
-            placeholder={t('minGrossSalary')}
-            className="aero-input"
-          />
-          <input
-            type="number"
-            value={salaryMax}
-            onChange={(e) => setSalaryMax(e.target.value)}
-            placeholder={t('maxGrossSalary')}
-            className="aero-input"
-          />
+          <div className="relative grid grid-cols-1 gap-2 pt-10 sm:grid-cols-2">
+            <div className="absolute left-0 top-0 grid h-8 w-full grid-cols-2 rounded-full border-2 border-white/70 bg-cyan-950/10 p-1 shadow-inner shadow-cyan-900/15 backdrop-blur-xl dark:border-cyan-300/25 dark:bg-cyan-950/45">
+              <span
+                className={`absolute bottom-1 top-1 w-[calc(50%-0.25rem)] rounded-full bg-gradient-to-b from-cyan-300 to-blue-600 shadow-lg shadow-cyan-500/35 transition-transform duration-200 ${
+                  salaryFilterType === 'net' ? 'translate-x-full' : 'translate-x-0'
+                }`}
+              />
+              {(['gross', 'net'] as const).map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  aria-pressed={salaryFilterType === type}
+                  onClick={() => setSalaryFilterType(type)}
+                  className={`relative z-10 cursor-pointer rounded-full px-3 text-xs font-black transition-colors ${
+                    salaryFilterType === type
+                      ? 'text-white drop-shadow'
+                      : 'text-cyan-800 hover:text-cyan-950 dark:text-cyan-200 dark:hover:text-white'
+                  }`}
+                >
+                  {type === 'gross' ? t('grossSalary') : t('netSalary')}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              value={salaryMin}
+              onChange={(e) => setSalaryMin(e.target.value)}
+              placeholder={salaryFilterType === 'gross' ? t('minGrossSalary') : t('minNetSalary')}
+              className="aero-input"
+            />
+            <input
+              type="number"
+              value={salaryMax}
+              onChange={(e) => setSalaryMax(e.target.value)}
+              placeholder={salaryFilterType === 'gross' ? t('maxGrossSalary') : t('maxNetSalary')}
+              className="aero-input"
+            />
+          </div>
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortBy)}
@@ -314,7 +391,7 @@ export function ViewEmployees() {
             <option value="name">{t('sortAlphabetic')}</option>
             <option value="updatedAt">{t('sortLastModified')}</option>
             <option value="hireDate">{t('sortHireDate')}</option>
-            <option value="salary">{t('sortGrossSalary')}</option>
+            <option value="salary">{salaryFilterType === 'gross' ? t('sortGrossSalary') : t('sortNetSalary')}</option>
           </select>
           <select
             value={sortDirection}
@@ -324,6 +401,22 @@ export function ViewEmployees() {
             <option value="asc">{t('ascending')}</option>
             <option value="desc">{t('descending')}</option>
           </select>
+          <div className="relative flex w-[128px] flex-col gap-1.5 overflow-hidden rounded-2xl border-2 border-white/65 bg-gradient-to-br from-white/75 via-cyan-100/55 to-sky-300/45 px-2.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_-10px_24px_rgba(14,165,233,0.16),0_10px_22px_rgba(14,165,233,0.18)] backdrop-blur-xl dark:border-cyan-200/30 dark:from-cyan-100/18 dark:via-cyan-700/20 dark:to-blue-950/45 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.18),inset_0_-10px_24px_rgba(14,165,233,0.12),0_10px_22px_rgba(8,47,73,0.35)]">
+            <span className="pointer-events-none absolute inset-x-2 top-1 h-5 rounded-full bg-gradient-to-b from-white/80 to-transparent dark:from-white/20"></span>
+            <span className="pointer-events-none absolute -right-5 -top-5 h-12 w-12 rounded-full bg-cyan-200/45 blur-xl dark:bg-cyan-400/20"></span>
+            {employeeStatusFilters.map((status) => (
+              <label key={status} className="group relative z-10 flex cursor-pointer items-center gap-2 rounded-xl px-1.5 py-0.5 text-xs font-black leading-none text-cyan-900 transition hover:bg-white/35 dark:text-cyan-50 dark:hover:bg-cyan-300/10">
+                <input
+                  type="checkbox"
+                  checked={visibleStatuses.includes(status)}
+                  onChange={() => toggleStatusFilter(status)}
+                  className="peer sr-only"
+                />
+                <span className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-[0.35rem] border border-white/75 bg-gradient-to-b from-white via-cyan-100 to-sky-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_5px_rgba(14,165,233,0.28)] transition after:h-2 after:w-1 after:scale-0 after:rotate-45 after:border-b-2 after:border-r-2 after:border-white after:transition peer-checked:border-white peer-checked:from-emerald-200 peer-checked:via-cyan-300 peer-checked:to-blue-600 peer-checked:shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_0_10px_rgba(34,211,238,0.65)] peer-checked:after:scale-100 dark:border-cyan-100/35 dark:from-cyan-950 dark:via-cyan-800 dark:to-blue-900 dark:peer-checked:from-emerald-300 dark:peer-checked:via-cyan-400 dark:peer-checked:to-blue-700"></span>
+                <span className="whitespace-nowrap">{t(status)}</span>
+              </label>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -378,7 +471,10 @@ export function ViewEmployees() {
                   <td className="px-3 py-4">
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => openEditEmployee(employee)}
+                        onClick={() => {
+                          playAppSound('click');
+                          openEditEmployee(employee);
+                        }}
                         className="relative p-2 rounded-xl bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-white/40 border-t-white/60 text-white font-bold shadow-xl shadow-blue-500/50 hover:scale-110 transition-all overflow-hidden group"
                         title={t('edit')}
                       >
@@ -387,7 +483,11 @@ export function ViewEmployees() {
                       </button>
                       <button
                         disabled={employee.status === 'fired'}
-                        onClick={() => employee.status !== 'fired' && setSchedulingEmployee(employee)}
+                        onClick={() => {
+                          if (employee.status === 'fired') return;
+                          playAppSound('click');
+                          setSchedulingEmployee(employee);
+                        }}
                         className="relative p-2 rounded-xl bg-gradient-to-b from-amber-300 to-orange-600 border-2 border-white/40 border-t-white/60 text-white font-bold shadow-xl shadow-orange-500/40 hover:scale-110 transition-all overflow-hidden group disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-500 disabled:shadow-none disabled:hover:scale-100"
                         title={employee.status === 'fired' ? t('scheduleUnavailableForFiredEmployee') : t('configureSchedule')}
                       >
@@ -395,7 +495,10 @@ export function ViewEmployees() {
                         <CalendarClock className="w-4 h-4 relative z-10" />
                       </button>
                       <button
-                        onClick={() => setDocumentEmployee(employee)}
+                        onClick={() => {
+                          playAppSound('click');
+                          setDocumentEmployee(employee);
+                        }}
                         className="relative p-2 rounded-xl bg-gradient-to-b from-green-400 to-green-600 border-2 border-white/40 border-t-white/60 text-white font-bold shadow-xl shadow-green-500/50 hover:scale-110 transition-all overflow-hidden group"
                         title={t('viewDocuments')}
                       >
@@ -403,7 +506,10 @@ export function ViewEmployees() {
                         <FileText className="w-4 h-4 relative z-10" />
                       </button>
                       <button
-                        onClick={() => setViewingEmployee(employee)}
+                        onClick={() => {
+                          playAppSound('click');
+                          setViewingEmployee(employee);
+                        }}
                         className="relative p-2 rounded-xl bg-gradient-to-b from-cyan-400 to-sky-600 border-2 border-white/40 border-t-white/60 text-white font-bold shadow-xl shadow-cyan-500/50 hover:scale-110 transition-all overflow-hidden group"
                         title={t('viewDetails')}
                       >
@@ -414,7 +520,11 @@ export function ViewEmployees() {
                         disabled={employee.status === 'fired'}
                         className="relative p-2 rounded-xl bg-gradient-to-b from-red-400 to-red-600 border-2 border-white/40 border-t-white/60 text-white font-bold shadow-xl shadow-red-500/50 hover:scale-110 transition-all overflow-hidden group disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-500 disabled:shadow-none disabled:hover:scale-100"
                         title={employee.status === 'fired' ? t('employeeAlreadyFired') : t('fireEmployee')}
-                        onClick={() => employee.status !== 'fired' && setEmployeeToFire(employee)}
+                        onClick={() => {
+                          if (employee.status === 'fired') return;
+                          playAppSound('click');
+                          setEmployeeToFire(employee);
+                        }}
                       >
                         <div className="absolute inset-0 bg-gradient-to-b from-white/40 to-transparent opacity-50"></div>
                         <UserX className="w-4 h-4 relative z-10" />
@@ -441,6 +551,7 @@ export function ViewEmployees() {
         >
           <form
             onSubmit={handleSaveEmployee}
+            noValidate
             className="aero-glass max-w-6xl w-full p-6 space-y-6 overflow-visible border-2 border-white/50 shadow-2xl shadow-cyan-500/40"
             onClick={(e) => {
               e.stopPropagation();
@@ -466,14 +577,7 @@ export function ViewEmployees() {
                 <span className="text-sm font-bold text-cyan-800 dark:text-cyan-200">{t('email')}</span>
                 <input type="email" value={editForm.email} onChange={(e) => handleEditChange('email', e.target.value)} className="w-full px-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100 placeholder-cyan-600/50 dark:placeholder-cyan-400/50" required />
               </label>
-              {editingEmployee.profileId ? (
-                <div className="space-y-2">
-                  <span className="text-sm font-bold text-cyan-800 dark:text-cyan-200">{t('loginAccount')}</span>
-                  <div className="rounded-xl border-2 border-cyan-200/70 bg-white/55 px-4 py-3 text-sm font-bold text-cyan-900 shadow-inner dark:border-cyan-500/25 dark:bg-cyan-950/35 dark:text-cyan-100">
-                    {editingEmployee.profileId}
-                  </div>
-                </div>
-              ) : (
+              {!editingEmployee.profileId && (
                 <div className="rounded-2xl border border-cyan-200/60 bg-gradient-to-br from-white/65 via-cyan-50/55 to-blue-100/55 p-4 shadow-inner dark:border-cyan-500/25 dark:from-cyan-950/45 dark:via-cyan-900/30 dark:to-blue-950/35 md:col-span-2 xl:col-span-3">
                   <p className="mb-3 text-sm font-black text-cyan-900 dark:text-cyan-100">{t('loginAccount')}</p>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -716,7 +820,10 @@ export function ViewEmployees() {
                   setIsFiringEmployee(true);
                   try {
                     await terminateEmployee(employeeToFire.id);
+                    playAppSound('actionCompleted');
                     setEmployeeToFire(null);
+                  } catch {
+                    playAppSound('actionFailed');
                   } finally {
                     setIsFiringEmployee(false);
                   }
@@ -742,9 +849,7 @@ export function ViewEmployees() {
             {(() => {
               const { firstName, lastName } = splitEmployeeName(viewingEmployee.name);
               const fields: Array<[string, string | number]> = [
-                [t('databaseId'), viewingEmployee.id],
                 [t('employeeCode'), viewingEmployee.employeeCode || '-'],
-                [t('profileId'), viewingEmployee.profileId || '-'],
                 [t('firstName'), firstName || '-'],
                 [t('lastName'), lastName || '-'],
                 [t('email'), viewingEmployee.email],
@@ -756,7 +861,6 @@ export function ViewEmployees() {
                 [t('grossSalary'), formatMoney(viewingEmployee.salary)],
                 [t('netSalary'), viewingEmployee.salaryNet === undefined ? '-' : formatMoney(viewingEmployee.salaryNet)],
                 [t('hireDate'), formatDate(new Date(viewingEmployee.hireDate))],
-                [t('contractType'), viewingEmployee.contractType || '-'],
                 [t('workNormHours'), viewingEmployee.workNormHours === undefined ? '-' : viewingEmployee.workNormHours],
                 [t('annualLeaveDays'), viewingEmployee.annualLeaveDays === undefined ? '-' : viewingEmployee.annualLeaveDays],
                 [t('manager'), viewingEmployee.managerName || '-'],

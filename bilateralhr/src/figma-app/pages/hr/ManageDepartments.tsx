@@ -204,8 +204,6 @@ export function ManageDepartments() {
                 </button>
               </div>
 
-              <p className="relative mt-5 text-xs font-bold text-cyan-700/75 dark:text-cyan-300/75">{t('departmentMembersHover')}</p>
-
               <DepartmentMembersPopup department={department} members={members} />
               </article>
             );

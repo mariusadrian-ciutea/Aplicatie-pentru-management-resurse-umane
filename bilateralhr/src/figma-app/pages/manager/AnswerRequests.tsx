@@ -11,6 +11,7 @@ import type { Employee, LeaveDay, Request } from '../../types';
 import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { PageInfoButton } from '../../components/PageInfoButton';
 import { AeroIcon } from '../../components/AeroIcon';
+import { playAppSound } from '../../utils/sounds';
 
 type RequestTypeFilter = Request['type'] | 'all';
 const requestTypeFilterOptions: RequestTypeFilter[] = ['all', 'paid-leave', 'medical-leave', 'salary-raise', 'hr-message'];
@@ -131,8 +132,14 @@ export function AnswerRequests() {
 
   const handleReject = async () => {
     if (!selectedRequest) return;
-    await updateRequestStatus(selectedRequest.id, 'rejected');
-    closeCalendar();
+    try {
+      await updateRequestStatus(selectedRequest.id, 'rejected');
+      playAppSound('actionCompleted');
+      closeCalendar();
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : t('requestSubmitFailed'));
+      playAppSound('actionFailed');
+    }
   };
 
   const handleConfirmApproval = async () => {
@@ -140,6 +147,7 @@ export function AnswerRequests() {
     setShowRejectConfirm(false);
     if (selectedDates.length === 0) {
       setCalendarError(t('selectAtLeastOneDay'));
+      playAppSound('actionFailed');
       return;
     }
     if (!selectedRequest) return;
@@ -151,20 +159,27 @@ export function AnswerRequests() {
         type: requestTypeLabel(overlap.request.type),
         status: overlap.request.status === 'in_review' ? t('inReview') : overlap.request.status === 'approved' ? t('approved') : t('pending'),
       }));
+      playAppSound('actionFailed');
       return;
     }
 
-    if (sameDates(selectedDates, originalRequestedDates)) {
-      await updateRequestStatus(selectedRequest.id, 'approved', { approvedDates: selectedDates });
-    } else {
-      if (!proposalMessage.trim()) {
-        setCalendarError(t('addProposalMessage'));
-        return;
+    try {
+      if (sameDates(selectedDates, originalRequestedDates)) {
+        await updateRequestStatus(selectedRequest.id, 'approved', { approvedDates: selectedDates });
+      } else {
+        if (!proposalMessage.trim()) {
+          setCalendarError(t('addProposalMessage'));
+          playAppSound('actionFailed');
+          return;
+        }
+        await proposeRequestDates(selectedRequest.id, selectedDates, proposalMessage.trim());
       }
-      await proposeRequestDates(selectedRequest.id, selectedDates, proposalMessage.trim());
+      playAppSound('actionCompleted');
+      closeCalendar();
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : t('requestSubmitFailed'));
+      playAppSound('actionFailed');
     }
-
-    closeCalendar();
   };
 
   const toggleDate = (date: string) => {

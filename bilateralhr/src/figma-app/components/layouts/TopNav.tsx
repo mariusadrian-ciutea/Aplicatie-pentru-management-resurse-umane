@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useLanguage } from '../../contexts/LanguageContext';
-import { Sun, Moon, Bell, Settings, LogOut, ChevronDown, User } from 'lucide-react';
+import { Sun, Moon, Bell, Settings, LogOut, ChevronDown } from 'lucide-react';
 import { fetchNotifications, fetchRequests, markNotificationAsRead, markNotificationsAsRead, subscribeToDataChanges } from '../../utils/data';
 import type { Notification, Request } from '../../types';
 import { SettingsPage } from '../../pages/SettingsPage';
@@ -11,6 +11,7 @@ import { NotificationModal } from '../NotificationModal';
 import { notificationText } from '../../utils/notificationText';
 import { ProfileAvatar } from '../ProfileAvatar';
 import { PROFILE_PICTURE_CHANGED_EVENT, resolveProfilePicture } from '../../utils/profilePictures';
+import { playAppSound } from '../../utils/sounds';
 
 export function TopNav() {
   const { user, logout } = useAuth();
@@ -24,12 +25,23 @@ export function TopNav() {
   const [showSettings, setShowSettings] = useState(false);
   const [profilePicture, setProfilePicture] = useState<string | undefined>(undefined);
   const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const knownNotificationIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      knownNotificationIdsRef.current = null;
+      return;
+    }
+    knownNotificationIdsRef.current = null;
 
     const loadNotifications = async () => {
       const items = await fetchNotifications(user.profileId || user.id);
+      const currentIds = new Set(items.map((item) => item.id));
+      const previousIds = knownNotificationIdsRef.current;
+      if (previousIds && items.some((item) => item.unread && !previousIds.has(item.id))) {
+        playAppSound('notification');
+      }
+      knownNotificationIdsRef.current = currentIds;
       setNotifications(items);
     };
 
@@ -41,6 +53,7 @@ export function TopNav() {
     if (!showNotifications) return;
 
     const handleDocumentClick = (event: MouseEvent) => {
+      if (selectedNotification) return;
       if (!notificationsRef.current?.contains(event.target as Node)) {
         setShowNotifications(false);
       }
@@ -48,7 +61,7 @@ export function TopNav() {
 
     document.addEventListener('mousedown', handleDocumentClick);
     return () => document.removeEventListener('mousedown', handleDocumentClick);
-  }, [showNotifications]);
+  }, [showNotifications, selectedNotification]);
 
   useEffect(() => {
     if (!user) {
@@ -106,7 +119,6 @@ export function TopNav() {
     }
 
     setSelectedNotification(notification);
-    setShowNotifications(false);
   };
 
   const handleMarkAllAsRead = async () => {
@@ -143,7 +155,10 @@ export function TopNav() {
         <div className="flex items-center gap-4">
           {/* Theme Toggle */}
           <button
-            onClick={toggleTheme}
+            onClick={() => {
+              playAppSound('glassy');
+              toggleTheme();
+            }}
             className="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border-2 border-white/70 bg-gradient-to-b from-cyan-100 via-sky-200 to-blue-300 shadow-[inset_0_2px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(14,116,144,0.18),0_3px_0_rgba(14,116,144,0.42),0_10px_20px_rgba(14,165,233,0.26)] transition hover:-translate-y-0.5 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(14,116,144,0.2),0_5px_0_rgba(14,116,144,0.42),0_14px_24px_rgba(14,165,233,0.34)] dark:border-cyan-200/45 dark:from-cyan-700 dark:via-sky-800 dark:to-blue-950"
             title={theme === 'light' ? t('darkMode') : t('lightMode')}
           >
@@ -158,7 +173,10 @@ export function TopNav() {
           {/* Notifications */}
           <div className="relative" ref={notificationsRef}>
             <button
-              onClick={() => setShowNotifications(!showNotifications)}
+              onClick={() => {
+                playAppSound('glassy');
+                setShowNotifications(!showNotifications);
+              }}
               className="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border-2 border-white/70 bg-gradient-to-b from-cyan-100 via-sky-200 to-blue-300 shadow-[inset_0_2px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(14,116,144,0.18),0_3px_0_rgba(14,116,144,0.42),0_10px_20px_rgba(14,165,233,0.26)] transition hover:-translate-y-0.5 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(14,116,144,0.2),0_5px_0_rgba(14,116,144,0.42),0_14px_24px_rgba(14,165,233,0.34)] dark:border-cyan-200/45 dark:from-cyan-700 dark:via-sky-800 dark:to-blue-950"
             >
               <span className="absolute inset-x-1 top-1 h-1/2 rounded-full bg-gradient-to-b from-white/75 to-transparent dark:from-cyan-100/25" />
@@ -228,6 +246,7 @@ export function TopNav() {
           {/* Settings */}
           <button
             onClick={() => {
+              playAppSound('glassy');
               setShowProfileMenu(false);
               setShowNotifications(false);
               setShowSettings(true);
@@ -269,10 +288,6 @@ export function TopNav() {
                     </div>
                   </div>
                   <div className="p-2">
-                    <button className="w-full flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-cyan-100/50 dark:hover:bg-cyan-800/30 transition-colors text-left">
-                      <User className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
-                      <span className="text-sm text-cyan-700 dark:text-cyan-300 font-semibold">{t('profile')}</span>
-                    </button>
                     <button
                       onClick={handleLogout}
                       className="w-full flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-red-100/50 dark:hover:bg-red-900/30 transition-colors text-left"

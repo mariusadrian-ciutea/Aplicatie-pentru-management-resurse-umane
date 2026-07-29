@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { MessageCircle, Plus, Send, X } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -12,6 +12,7 @@ import {
   subscribeToDataChanges,
 } from '../../utils/data';
 import type { Request, RequestMessage } from '../../types';
+import { playAppSound } from '../../utils/sounds';
 
 function statusClass(status: Request['status']) {
   if (status === 'closed') return 'from-slate-300 to-slate-500 shadow-slate-500/25';
@@ -24,6 +25,7 @@ export function ContactHR() {
   const { t, formatDate } = useLanguage();
   const [searchParams] = useSearchParams();
   const highlightedRequestId = searchParams.get('requestId') ?? undefined;
+  const appliedHighlightedRequestId = useRef<string | undefined>(undefined);
   const [conversations, setConversations] = useState<Request[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [messages, setMessages] = useState<RequestMessage[]>([]);
@@ -45,9 +47,19 @@ export function ContactHR() {
         .filter((request) => request.type === 'hr-message' && request.employeeId === user?.id)
         .sort((first, second) => new Date(second.submittedDate).getTime() - new Date(first.submittedDate).getTime());
       setConversations(items);
-      setSelectedId((current) => highlightedRequestId && items.some((item) => item.id === highlightedRequestId)
-        ? highlightedRequestId
-        : current ?? items[0]?.id);
+      setSelectedId((current) => {
+        const highlightedExists = highlightedRequestId && items.some((item) => item.id === highlightedRequestId);
+        if (highlightedExists && appliedHighlightedRequestId.current !== highlightedRequestId) {
+          appliedHighlightedRequestId.current = highlightedRequestId;
+          return highlightedRequestId;
+        }
+
+        if (current && items.some((item) => item.id === current)) {
+          return current;
+        }
+
+        return items[0]?.id;
+      });
     };
 
     loadConversations();
@@ -77,6 +89,11 @@ export function ContactHR() {
     if (!user) return;
 
     setError('');
+    if (!subject.trim() || !newMessage.trim()) {
+      setError(t('fixValidationErrors'));
+      playAppSound('actionFailed');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const requestId = await createHrMessageRequest({
@@ -92,8 +109,10 @@ export function ContactHR() {
       setConversations(await fetchRequests().then((items) =>
         items.filter((request) => request.type === 'hr-message' && request.employeeId === user.id),
       ));
+      playAppSound('actionCompleted');
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : t('messageSendFailed'));
+      playAppSound('actionFailed');
     } finally {
       setIsSubmitting(false);
     }
@@ -104,13 +123,20 @@ export function ContactHR() {
     if (!selectedConversation || selectedConversation.status === 'closed') return;
 
     setError('');
+    if (!reply.trim()) {
+      setError(t('fixValidationErrors'));
+      playAppSound('actionFailed');
+      return;
+    }
     setIsSubmitting(true);
     try {
       await replyToHrMessageRequest(selectedConversation.id, reply);
       setReply('');
       setMessages(await fetchRequestMessages(selectedConversation.id));
+      playAppSound('actionCompleted');
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : t('messageSendFailed'));
+      playAppSound('actionFailed');
     } finally {
       setIsSubmitting(false);
     }
@@ -201,7 +227,7 @@ export function ContactHR() {
               })}
             </div>
 
-            <form onSubmit={submitReply} className="border-t border-cyan-200/50 bg-white/40 p-5 dark:border-cyan-500/20 dark:bg-cyan-950/25">
+            <form onSubmit={submitReply} noValidate className="border-t border-cyan-200/50 bg-white/40 p-5 dark:border-cyan-500/20 dark:bg-cyan-950/25">
               {selectedConversation.status === 'closed' ? (
                 <p className="rounded-2xl border border-slate-200/70 bg-white/65 px-4 py-3 text-sm font-black text-slate-600 dark:border-slate-500/30 dark:bg-slate-900/40 dark:text-slate-200">
                   {t('conversationClosed')}
@@ -245,6 +271,7 @@ export function ContactHR() {
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" onClick={() => setShowNewConversation(false)}>
           <form
             onSubmit={submitNewConversation}
+            noValidate
             onClick={(event) => event.stopPropagation()}
             className="aero-glass w-full max-w-2xl rounded-[2rem] border-2 border-white/60 p-6 shadow-2xl"
           >

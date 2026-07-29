@@ -6,11 +6,24 @@ import { useCurrency } from '../../contexts/CurrencyContext';
 import { ArrowRight, Calendar, ChevronLeft, ChevronRight, FileText, History, Send, Upload, X } from 'lucide-react';
 import { eachDayOfInterval, endOfMonth, format, startOfMonth } from 'date-fns';
 import { mondayFirstLeadingDays, mondayFirstWeekdayKeys } from '../../utils/calendar';
-import { createRequest, fetchAnnualLeaveBalance, fetchEmployees, fetchRequests, subscribeToDataChanges } from '../../utils/data';
+import { countAnnualLeaveChargeableDays, createRequest, fetchAnnualLeaveBalance, fetchEmployees, fetchRequests, subscribeToDataChanges } from '../../utils/data';
 import type { AnnualLeaveBalance } from '../../utils/data';
 import { findLeaveDateOverlap, getLeaveDateRange, getLeaveDates } from '../../utils/leaveRules';
 import type { Request } from '../../types';
 import { PageInfoButton } from '../../components/PageInfoButton';
+import { playAppSound } from '../../utils/sounds';
+
+function areConsecutiveDates(dates: string[]) {
+  const uniqueDates = Array.from(new Set(dates)).sort();
+  if (uniqueDates.length <= 1) return true;
+
+  return uniqueDates.every((date, index) => {
+    if (index === 0) return true;
+    const previous = new Date(`${uniqueDates[index - 1]}T12:00:00`);
+    const current = new Date(`${date}T12:00:00`);
+    return Math.round((current.getTime() - previous.getTime()) / 86_400_000) === 1;
+  });
+}
 
 export function MakeRequest() {
   const { user } = useAuth();
@@ -24,8 +37,10 @@ export function MakeRequest() {
   const [documents, setDocuments] = useState<File[]>([]);
   const [salaryIncrease, setSalaryIncrease] = useState('');
   const [currentNetSalary, setCurrentNetSalary] = useState<number | undefined>();
+  const [currentEmployeeId, setCurrentEmployeeId] = useState<string | undefined>();
   const [annualLeaveBalance, setAnnualLeaveBalance] = useState<AnnualLeaveBalance | null>(null);
   const [selectedLeaveDates, setSelectedLeaveDates] = useState<string[]>([]);
+  const [selectedPaidLeaveChargeableDays, setSelectedPaidLeaveChargeableDays] = useState(0);
   const [showLeaveCalendar, setShowLeaveCalendar] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(new Date());
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,6 +48,10 @@ export function MakeRequest() {
   const [submitError, setSubmitError] = useState('');
   const [requests, setRequests] = useState<Request[]>([]);
   const [showRequestHistory, setShowRequestHistory] = useState(false);
+  const sortedSelectedLeaveDates = Array.from(new Set(selectedLeaveDates)).sort();
+  const selectedLeaveDatesForBalance = sortedSelectedLeaveDates.length > 0
+    ? sortedSelectedLeaveDates
+    : getLeaveDateRange(startDate || undefined, endDate || undefined);
 
   useEffect(() => {
     let mounted = true;
@@ -48,6 +67,7 @@ export function MakeRequest() {
         : null;
 
       if (mounted) {
+        setCurrentEmployeeId(currentEmployee?.id ?? user.id);
         setCurrentNetSalary(currentEmployee?.salaryNet ?? currentEmployee?.salary ?? user.salary);
         setAnnualLeaveBalance(leaveBalance);
       }
@@ -72,11 +92,30 @@ export function MakeRequest() {
   }, []);
 
   useEffect(() => {
-    if (requestType !== 'paid-leave') {
+    if (requestType === 'salary-raise') {
       setSelectedLeaveDates([]);
       setShowLeaveCalendar(false);
     }
   }, [requestType]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const loadChargeableDays = async () => {
+      if (requestType !== 'paid-leave' || !currentEmployeeId || selectedLeaveDatesForBalance.length === 0) {
+        setSelectedPaidLeaveChargeableDays(0);
+        return;
+      }
+
+      const count = await countAnnualLeaveChargeableDays(currentEmployeeId, selectedLeaveDatesForBalance);
+      if (mounted) setSelectedPaidLeaveChargeableDays(count);
+    };
+
+    loadChargeableDays();
+    return () => {
+      mounted = false;
+    };
+  }, [requestType, currentEmployeeId, selectedLeaveDatesForBalance.join('|')]);
 
   useEffect(() => {
     if (!submitMessage) return;
@@ -116,36 +155,49 @@ export function MakeRequest() {
       const requestedSalaryNetIncrease = Number(salaryIncrease);
       if (requestType === 'salary-raise' && (!Number.isFinite(requestedSalaryNetIncrease) || requestedSalaryNetIncrease <= 0)) {
         setSubmitError(t('salaryIncreaseRequired'));
+        playAppSound('actionFailed');
         return;
       }
       const manualLeaveDates = Array.from(new Set(selectedLeaveDates)).sort();
-      const effectiveStartDate = requestType === 'paid-leave' && manualLeaveDates.length > 0
+      const isLeaveRequest = requestType === 'paid-leave' || requestType === 'medical-leave';
+      const effectiveStartDate = isLeaveRequest && manualLeaveDates.length > 0
         ? manualLeaveDates[0]
         : startDate || undefined;
-      const effectiveEndDate = requestType === 'paid-leave' && manualLeaveDates.length > 0
+      const effectiveEndDate = isLeaveRequest && manualLeaveDates.length > 0
         ? manualLeaveDates[manualLeaveDates.length - 1]
         : endDate || undefined;
 
-      if ((requestType === 'paid-leave' || requestType === 'medical-leave') && (!effectiveStartDate || !effectiveEndDate)) {
+      if (isLeaveRequest && (!effectiveStartDate || !effectiveEndDate)) {
         setSubmitError(t('selectLeaveDates'));
+        playAppSound('actionFailed');
+        return;
+      }
+      if (requestType === 'medical-leave' && manualLeaveDates.length > 0 && !areConsecutiveDates(manualLeaveDates)) {
+        setSubmitError(t('medicalLeaveDatesMustBeConsecutive'));
+        playAppSound('actionFailed');
         return;
       }
       if (requestType === 'medical-leave' && documents.length === 0) {
         setSubmitError(t('medicalDocumentRequired'));
+        playAppSound('actionFailed');
         return;
       }
-      const candidateLeaveDates = requestType === 'paid-leave' && manualLeaveDates.length > 0
+      const candidateLeaveDates = isLeaveRequest && manualLeaveDates.length > 0
         ? manualLeaveDates
         : getLeaveDateRange(effectiveStartDate, effectiveEndDate);
+      const candidatePaidLeaveChargeableDays = requestType === 'paid-leave'
+        ? await countAnnualLeaveChargeableDays(currentEmployeeId ?? user.id, candidateLeaveDates)
+        : 0;
       if (
         requestType === 'paid-leave' &&
         annualLeaveBalance &&
-        candidateLeaveDates.length > annualLeaveBalance.remainingDays
+        candidatePaidLeaveChargeableDays > annualLeaveBalance.remainingDays
       ) {
         setSubmitError(t('paidLeaveDaysExceeded', {
-          selected: candidateLeaveDates.length,
+          selected: candidatePaidLeaveChargeableDays,
           available: annualLeaveBalance.remainingDays,
         }));
+        playAppSound('actionFailed');
         return;
       }
       const overlap = requestType === 'paid-leave' || requestType === 'medical-leave'
@@ -158,6 +210,7 @@ export function MakeRequest() {
           type: requestTypeLabel(overlap.request.type),
           status: statusLabel(overlap.request.status),
         }));
+        playAppSound('actionFailed');
         return;
       }
 
@@ -171,7 +224,7 @@ export function MakeRequest() {
         documentFiles: documents,
         startDate: effectiveStartDate,
         endDate: effectiveEndDate,
-        requestedDates: requestType === 'paid-leave' && manualLeaveDates.length > 0 ? manualLeaveDates : undefined,
+        requestedDates: isLeaveRequest && manualLeaveDates.length > 0 ? manualLeaveDates : undefined,
         requestedSalaryNetIncrease: requestType === 'salary-raise' ? toBaseCurrency(requestedSalaryNetIncrease) : undefined,
       });
       setDetails('');
@@ -181,10 +234,12 @@ export function MakeRequest() {
       setDocuments([]);
       setSalaryIncrease('');
       setSubmitMessage(t('requestSubmitted'));
+      playAppSound('actionCompleted');
       setRequests(await fetchRequests());
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       setSubmitError(message === 'medicalDocumentRequired' ? t('medicalDocumentRequired') : message || t('requestSubmitFailed'));
+      playAppSound('actionFailed');
     } finally {
       setIsSubmitting(false);
     }
@@ -196,10 +251,40 @@ export function MakeRequest() {
     }
   };
 
+  const handleStartDateChange = (value: string) => {
+    setStartDate(value);
+    if (value || endDate) setSelectedLeaveDates([]);
+  };
+
+  const handleEndDateChange = (value: string) => {
+    setEndDate(value);
+    if (value || startDate) setSelectedLeaveDates([]);
+  };
+
+  const openLeaveCalendar = () => {
+    setStartDate('');
+    setEndDate('');
+    setSubmitError('');
+    setShowLeaveCalendar(true);
+  };
+
   const toggleLeaveDate = (date: string) => {
-    setSelectedLeaveDates((dates) =>
-      dates.includes(date) ? dates.filter((item) => item !== date) : [...dates, date],
-    );
+    setStartDate('');
+    setEndDate('');
+    setSelectedLeaveDates((dates) => {
+      const nextDates = dates.includes(date)
+        ? dates.filter((item) => item !== date)
+        : [...dates, date];
+
+      if (requestType === 'medical-leave' && !areConsecutiveDates(nextDates)) {
+        setSubmitError(t('medicalLeaveDatesMustBeConsecutive'));
+        playAppSound('actionFailed');
+        return dates;
+      }
+
+      setSubmitError('');
+      return nextDates;
+    });
   };
 
   if (!user) return null;
@@ -218,7 +303,6 @@ export function MakeRequest() {
         occupiedLeaveDates.set(date, [...(occupiedLeaveDates.get(date) ?? []), request]);
       });
     });
-  const sortedSelectedLeaveDates = Array.from(new Set(selectedLeaveDates)).sort();
   const calendarDays = eachDayOfInterval({
     start: startOfMonth(calendarMonth),
     end: endOfMonth(calendarMonth),
@@ -227,10 +311,7 @@ export function MakeRequest() {
   const today = format(new Date(), 'yyyy-MM-dd');
   const currentNetSalaryDisplay = currentNetSalary === undefined ? undefined : toDisplayCurrency(currentNetSalary);
   const salaryIncreaseValue = Number(salaryIncrease) || 0;
-  const selectedPaidLeaveDates = sortedSelectedLeaveDates.length > 0
-    ? sortedSelectedLeaveDates
-    : getLeaveDateRange(startDate || undefined, endDate || undefined);
-  const selectedPaidLeaveDaysCount = selectedPaidLeaveDates.length;
+  const selectedPaidLeaveDaysCount = selectedPaidLeaveChargeableDays;
   const noPaidLeaveDaysRemaining = requestType === 'paid-leave' &&
     annualLeaveBalance !== null &&
     annualLeaveBalance.remainingDays === 0;
@@ -368,7 +449,16 @@ export function MakeRequest() {
           return (
             <button
               key={type}
-              onClick={() => setRequestType(type)}
+              onClick={() => {
+                if (type !== requestType) {
+                  setStartDate('');
+                  setEndDate('');
+                  setSelectedLeaveDates([]);
+                  setShowLeaveCalendar(false);
+                  setSubmitError('');
+                }
+                setRequestType(type);
+              }}
               className={`relative h-[218px] cursor-pointer overflow-hidden rounded-[2rem] border border-white/70 bg-white/50 text-left shadow-xl shadow-slate-400/20 transition duration-200 hover:z-10 hover:scale-[1.045] hover:shadow-2xl hover:brightness-105 dark:border-cyan-400/20 dark:bg-cyan-950/35 ${isSelected ? selectedClass : ''}`}
             >
               <img
@@ -413,7 +503,7 @@ export function MakeRequest() {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} noValidate className="p-6 space-y-6">
           {(requestType === 'paid-leave' || requestType === 'medical-leave') && (
             <div className="space-y-4">
               {requestType === 'paid-leave' && annualLeaveBalance && (
@@ -436,8 +526,8 @@ export function MakeRequest() {
                   <input
                     type="date"
                     value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    required={requestType === 'medical-leave' || sortedSelectedLeaveDates.length === 0}
+                    onChange={(e) => handleStartDateChange(e.target.value)}
+                    required={sortedSelectedLeaveDates.length === 0}
                     className="aero-input w-full text-cyan-900 dark:text-cyan-100"
                   />
                 </div>
@@ -448,14 +538,14 @@ export function MakeRequest() {
                   <input
                     type="date"
                     value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    required={requestType === 'medical-leave' || sortedSelectedLeaveDates.length === 0}
+                    onChange={(e) => handleEndDateChange(e.target.value)}
+                    required={sortedSelectedLeaveDates.length === 0}
                     className="aero-input w-full text-cyan-900 dark:text-cyan-100"
                   />
                 </div>
               </div>
 
-              {requestType === 'paid-leave' && (
+              {(requestType === 'paid-leave' || requestType === 'medical-leave') && (
                 <div className="rounded-2xl border border-cyan-200/60 bg-white/45 p-4 shadow-inner dark:border-cyan-500/25 dark:bg-cyan-950/25">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
@@ -464,7 +554,7 @@ export function MakeRequest() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setShowLeaveCalendar(true)}
+                      onClick={openLeaveCalendar}
                       className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-white/50 bg-gradient-to-b from-cyan-300 to-blue-600 px-4 py-3 font-black text-white shadow-xl shadow-cyan-500/35 transition hover:scale-[1.02]"
                     >
                       <Calendar className="h-5 w-5" />
@@ -645,7 +735,7 @@ export function MakeRequest() {
             <div className="mb-5 flex items-start justify-between gap-4">
               <div>
                 <h3 className="bg-gradient-to-r from-cyan-600 to-blue-600 bg-clip-text text-2xl font-black text-transparent dark:from-cyan-300 dark:to-blue-300">
-                  {t('selectPaidLeaveDays')}
+                  {requestType === 'medical-leave' ? t('selectMedicalLeaveDays') : t('selectPaidLeaveDays')}
                 </h3>
                 <p className="mt-1 text-sm font-bold text-cyan-700 dark:text-cyan-300">
                   {t('manualLeaveDaysSummary', { count: sortedSelectedLeaveDates.length })}

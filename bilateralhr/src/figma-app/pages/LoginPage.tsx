@@ -7,11 +7,15 @@ import { IdCard, Mail, Lock, Network, UserCog } from 'lucide-react';
 export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'employeeSignup'>('login');
+  const [isSubmittingSignup, setIsSubmittingSignup] = useState(false);
   const [quickLoginRole, setQuickLoginRole] = useState<'hr' | 'employee' | 'manager' | null>(null);
   const { login, user } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
   useEffect(() => {
     if (user) {
@@ -26,6 +30,11 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (authMode === 'employeeSignup') {
+      await handleEmployeeSignup();
+      return;
+    }
 
     if (!email || !password) {
       setError(t('enterEmailAndPassword'));
@@ -57,6 +66,47 @@ export function LoginPage() {
     }
 
     setQuickLoginRole(null);
+  };
+
+  const handleEmployeeSignup = async () => {
+    if (!email || !password || !confirmPassword) {
+      setError(t('enterEmailAndPasswordTwice'));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError(t('passwordsDoNotMatch'));
+      return;
+    }
+    if (password.length < 6) {
+      setError(t('passwordTooShort'));
+      return;
+    }
+
+    setIsSubmittingSignup(true);
+    try {
+      const response = await fetch(`${apiUrl}/api/auth/employee-signup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        setError(data.message || t('employeeSignupFailed'));
+        return;
+      }
+
+      const result = await login(email, password);
+      if (!result.success) {
+        setError(result.message || t('loginFailed'));
+      }
+    } catch {
+      setError(t('employeeSignupFailed'));
+    } finally {
+      setIsSubmittingSignup(false);
+    }
   };
 
   return (
@@ -115,64 +165,101 @@ export function LoginPage() {
               </div>
             </div>
 
+            {authMode === 'employeeSignup' && (
+              <div>
+                <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
+                  {t('confirmPassword')}
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-cyan-600 dark:text-cyan-400 z-10" />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pl-10 pr-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100 placeholder-cyan-600/50 dark:placeholder-cyan-400/50"
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full py-3 px-6 rounded-xl aero-button text-white font-bold shadow-xl shadow-cyan-500/50 transition-all transform hover:scale-105 hover:shadow-2xl hover:shadow-cyan-400/60"
+              disabled={isSubmittingSignup}
+              className="w-full py-3 px-6 rounded-xl aero-button text-white font-bold shadow-xl shadow-cyan-500/50 transition-all transform hover:scale-105 hover:shadow-2xl hover:shadow-cyan-400/60 disabled:cursor-wait disabled:opacity-70 disabled:hover:scale-100"
             >
-              {t('login')}
+              {authMode === 'employeeSignup'
+                ? isSubmittingSignup ? t('creatingAccount') : t('createEmployeeAccount')
+                : t('login')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode((current) => current === 'login' ? 'employeeSignup' : 'login');
+                setError('');
+                setConfirmPassword('');
+              }}
+              className="w-full rounded-xl border-2 border-cyan-300/45 bg-white/45 px-6 py-3 text-sm font-black text-cyan-800 shadow-inner transition-all hover:bg-white/75 hover:shadow-lg dark:border-cyan-500/25 dark:bg-cyan-950/35 dark:text-cyan-100 dark:hover:bg-cyan-900/45"
+            >
+              {authMode === 'login' ? t('employeeSignIn') : t('backToLogin')}
             </button>
           </form>
 
-          {/* Divider */}
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t-2 border-cyan-300/50 dark:border-cyan-500/30"></div>
-            </div>
-            <div className="relative flex justify-center text-sm">
-              <span className="px-4 aero-glass text-cyan-700 dark:text-cyan-300 font-semibold">
-                {t('quickAccess')}
-              </span>
-            </div>
-          </div>
-
-          {/* Quick Access Buttons */}
-          <div className="grid grid-cols-3 gap-3">
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('hr')}
-              disabled={quickLoginRole !== null}
-              className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
-            >
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-teal-300 via-cyan-400 to-blue-600 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-cyan-500/40 border-2 border-white/50">
-                <UserCog className="w-6 h-6 text-white drop-shadow-sm" />
+          {authMode === 'login' && (
+            <>
+              {/* Divider */}
+              <div className="relative my-6">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t-2 border-cyan-300/50 dark:border-cyan-500/30"></div>
+                </div>
+                <div className="relative flex justify-center text-sm">
+                  <span className="px-4 aero-glass text-cyan-700 dark:text-cyan-300 font-semibold">
+                    {t('quickAccess')}
+                  </span>
+                </div>
               </div>
-              <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('hr')}</span>
-            </button>
 
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('manager')}
-              disabled={quickLoginRole !== null}
-              className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
-            >
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-sky-300 via-blue-500 to-indigo-700 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-blue-500/40 border-2 border-white/50">
-                <Network className="w-6 h-6 text-white drop-shadow-sm" />
-              </div>
-              <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('manager')}</span>
-            </button>
+              {/* Quick Access Buttons */}
+              <div className="grid grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleQuickLogin('hr')}
+                  disabled={quickLoginRole !== null}
+                  className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-teal-300 via-cyan-400 to-blue-600 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-cyan-500/40 border-2 border-white/50">
+                    <UserCog className="w-6 h-6 text-white drop-shadow-sm" />
+                  </div>
+                  <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('hr')}</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('employee')}
-              disabled={quickLoginRole !== null}
-              className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
-            >
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-lime-200 via-emerald-400 to-teal-700 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-emerald-500/35 border-2 border-white/50">
-                <IdCard className="w-6 h-6 text-white drop-shadow-sm" />
+                <button
+                  type="button"
+                  onClick={() => handleQuickLogin('manager')}
+                  disabled={quickLoginRole !== null}
+                  className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-sky-300 via-blue-500 to-indigo-700 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-blue-500/40 border-2 border-white/50">
+                    <Network className="w-6 h-6 text-white drop-shadow-sm" />
+                  </div>
+                  <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('manager')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleQuickLogin('employee')}
+                  disabled={quickLoginRole !== null}
+                  className="flex flex-col items-center gap-2 p-4 rounded-2xl aero-glass hover:scale-110 transition-all group border-2 border-cyan-300/30 disabled:cursor-wait disabled:opacity-60"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-b from-lime-200 via-emerald-400 to-teal-700 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg shadow-emerald-500/35 border-2 border-white/50">
+                    <IdCard className="w-6 h-6 text-white drop-shadow-sm" />
+                  </div>
+                  <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('employee')}</span>
+                </button>
               </div>
-              <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300">{t('employee')}</span>
-            </button>
-          </div>
+            </>
+          )}
         </div>
       </div>
     </div>

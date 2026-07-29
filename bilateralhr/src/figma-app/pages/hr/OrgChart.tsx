@@ -4,6 +4,7 @@ import { buildOrgTreeEmployees, fetchDepartments, subscribeToDataChanges } from 
 import type { Department, Employee } from '../../types';
 import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { PageInfoButton } from '../../components/PageInfoButton';
+import { playAppSound } from '../../utils/sounds';
 
 type OrgNode = {
   employee: Employee;
@@ -155,7 +156,10 @@ export function OrgChart() {
           <button
             type="button"
             disabled={!selectedManagerId}
-            onClick={() => setRootManagerId(selectedManagerId)}
+            onClick={() => {
+              playAppSound('click');
+              setRootManagerId(selectedManagerId);
+            }}
             className="relative overflow-hidden rounded-xl border-2 border-white/40 border-t-white/60 bg-gradient-to-b from-cyan-400 to-blue-600 px-6 py-3 font-bold text-white shadow-xl shadow-cyan-500/50 transition-all disabled:opacity-50"
           >
             <div className="absolute inset-0 bg-gradient-to-b from-white/40 to-transparent opacity-50"></div>

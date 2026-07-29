@@ -90,6 +90,16 @@ export function EmployeeAttendance() {
   const normalRecord = todayRecords.find((record) => record.sessionType === 'normal');
   const overtimeRecords = todayRecords.filter((record) => record.sessionType === 'overtime');
   const activeRecord = records.find((record) => isAttendanceStillRunning(record, now));
+  const normalWorkedHours = normalRecord ? sessionDuration(normalRecord, now) : 0;
+  const workNormHours = employee.workNormHours ?? 8;
+  const incompleteNorm = Boolean(normalRecord && !isAttendanceStillRunning(normalRecord, now) && normalWorkedHours + 0.01 < workNormHours);
+  const attendanceStatus = activeRecord
+    ? t('workingNow')
+    : incompleteNorm
+    ? t('incompleteWorkNorm', { worked: durationLabel(normalWorkedHours), norm: durationLabel(workNormHours) })
+    : normalRecord
+    ? normalRecord.checkoutMode === 'manual' ? t('checkedOutManually') : t('checkedOutAutomatically')
+    : t('noAttendanceToday');
   const overtimeTotal = overtimeRecords.reduce((total, record) => total + sessionDuration(record, now), 0);
   const days = eachDayOfInterval({ start: startOfMonth(currentMonth), end: endOfMonth(currentMonth) });
   const leadingDays = mondayFirstLeadingDays(currentMonth);
@@ -148,9 +158,9 @@ export function EmployeeAttendance() {
           {message ? <p className="mt-4 rounded-xl border border-rose-300/60 bg-rose-50/80 px-4 py-3 text-sm font-bold text-rose-700 dark:bg-rose-950/35 dark:text-rose-200">{message}</p> : null}
 
           <div className="mt-5 grid gap-3 md:grid-cols-3">
-            <SummaryCard label={t('normalWorkSession')} value={normalRecord ? durationLabel(sessionDuration(normalRecord, now)) : '-'} detail={normalRecord ? `${format(new Date(normalRecord.checkInAt), 'HH:mm')} - ${format(new Date(normalRecord.checkOutAt), 'HH:mm')}` : t('noAttendanceToday')} />
+            <SummaryCard label={t('normalWorkSession')} value={normalRecord ? durationLabel(normalWorkedHours) : '-'} detail={normalRecord ? `${format(new Date(normalRecord.checkInAt), 'HH:mm')} - ${format(new Date(normalRecord.checkOutAt), 'HH:mm')}` : t('noAttendanceToday')} />
             <SummaryCard label={t('overtimeHours')} value={durationLabel(overtimeTotal)} detail={t('overtimeSessions') + `: ${overtimeRecords.length}`} accent="orange" />
-            <SummaryCard label={t('status')} value={activeRecord ? t('workingNow') : normalRecord ? t('checkedOutAutomatically') : t('noAttendanceToday')} detail={activeRecord?.sessionType === 'overtime' ? t('automaticCheckoutAtMidnight') : undefined} />
+            <SummaryCard label={t('status')} value={attendanceStatus} detail={activeRecord?.sessionType === 'overtime' ? t('automaticCheckoutAtMidnight') : undefined} accent={incompleteNorm ? 'orange' : 'cyan'} />
           </div>
 
           <div className="mt-5 rounded-2xl border border-orange-200/70 bg-orange-50/55 p-4 dark:border-orange-600/35 dark:bg-orange-950/20">

@@ -29,7 +29,6 @@ export interface Employee {
   salaryNet?: number;
   hireDate: string;
   updatedAt?: string;
-  contractType?: string;
   workNormHours?: number;
   annualLeaveDays?: number;
   managerId?: string;

@@ -6,6 +6,7 @@ import { addEmployee, fetchAvailableLoginAccounts, fetchDepartments, fetchEmploy
 import type { AvailableLoginAccount } from '../../utils/data';
 import type { Department, Employee } from '../../types';
 import { PageInfoButton } from '../../components/PageInfoButton';
+import { playAppSound } from '../../utils/sounds';
 
 type AddEmployeeFormData = {
   firstName: string;
@@ -54,33 +55,6 @@ function normalizePhone(value: string) {
   return cleaned.startsWith('+')
     ? `+${cleaned.slice(1).replace(/\+/g, '')}`.slice(0, 20)
     : cleaned.replace(/\+/g, '').slice(0, 20);
-}
-
-function cnpBirthDateIsValid(cnp: string) {
-  if (cnp.length !== 13 || !/^[1-9]\d{12}$/.test(cnp)) return false;
-
-  const century = ['1', '2'].includes(cnp[0])
-    ? 1900
-    : ['3', '4'].includes(cnp[0])
-    ? 1800
-    : ['5', '6'].includes(cnp[0])
-    ? 2000
-    : undefined;
-
-  if (!century) return true;
-
-  const year = century + Number(cnp.slice(1, 3));
-  const month = Number(cnp.slice(3, 5));
-  const day = Number(cnp.slice(5, 7));
-  const date = new Date(year, month - 1, day);
-
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
-}
-
-function cnpCountyIsValid(cnp: string) {
-  if (cnp.length !== 13) return false;
-  const countyCode = Number(cnp.slice(7, 9));
-  return (countyCode >= 1 && countyCode <= 52) || countyCode === 99;
 }
 
 export function AddEmployee() {
@@ -139,8 +113,8 @@ export function AddEmployee() {
     if (!personNamePattern.test(firstName)) errors.firstName = t('invalidFirstName');
     if (!personNamePattern.test(lastName)) errors.lastName = t('invalidLastName');
     if (!emailPattern.test(email)) errors.email = t('invalidEmail');
-    if (!/^\d{13}$/.test(cnp) || !cnpBirthDateIsValid(cnp) || !cnpCountyIsValid(cnp)) errors.cnp = t('invalidCnp');
-    if (formData.phone.trim() && (phoneDigits.length < 10 || phoneDigits.length > 15)) errors.phone = t('invalidPhone');
+    if (!/^\d{13}$/.test(cnp)) errors.cnp = t('invalidCnp');
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) errors.phone = t('invalidPhone');
     if (formData.address.trim().length > 160) errors.address = t('invalidAddress');
     if (formData.department.trim() && !departments.some((department) => department.name === formData.department.trim())) errors.department = t('invalidDepartment');
     if (!positionPattern.test(position)) errors.position = t('invalidPosition');
@@ -169,6 +143,7 @@ export function AddEmployee() {
     if (Object.keys(errors).length > 0) {
       setValidationErrors(errors);
       setSubmitMessage({ type: 'error', text: t('fixValidationErrors') });
+      playAppSound('actionFailed');
       return;
     }
 
@@ -178,9 +153,9 @@ export function AddEmployee() {
         lastName: formData.lastName.trim(),
         email: formData.email,
         cnp: formData.cnp.trim() || undefined,
-        phone: formData.phone.trim() || undefined,
+        phone: formData.phone.trim(),
         address: formData.address.trim() || undefined,
-        departmentId: department?.id,
+        departmentId: department?.id ?? null,
         position: formData.position.trim(),
         status: 'active',
         salaryGross: toBaseCurrency(Number(formData.salary)),
@@ -203,11 +178,13 @@ export function AddEmployee() {
       setContractFiles([]);
       setValidationErrors({});
       setSubmitMessage({ type: 'success', text: t('employeeAdded') });
+      playAppSound('actionCompleted');
     } catch (error) {
       setSubmitMessage({
         type: 'error',
         text: error instanceof Error ? error.message : t('employeeAddFailed'),
       });
+      playAppSound('actionFailed');
     }
   };
 
@@ -325,7 +302,7 @@ export function AddEmployee() {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} noValidate className="p-6 space-y-6">
           {submitMessage && (
             <div
               className={`flex items-center gap-3 rounded-xl border-2 p-4 font-bold ${
@@ -422,7 +399,7 @@ export function AddEmployee() {
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
             <div>
               <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
-                {t('name')}
+                {t('firstName')}
               </label>
               <input
                 type="text"
@@ -492,7 +469,7 @@ export function AddEmployee() {
 
             <div>
               <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
-                {t('phoneOptional')}
+                {t('phone')}
               </label>
               <input
                 type="tel"
@@ -500,6 +477,7 @@ export function AddEmployee() {
                 value={formData.phone}
                 onChange={handleChange}
                 maxLength={20}
+                required
                 className="w-full px-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100 placeholder-cyan-700/70 dark:placeholder-cyan-400/60"
               />
               {fieldError('phone')}
@@ -507,7 +485,7 @@ export function AddEmployee() {
 
             <div>
               <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
-                {t('addressOptional')}
+                {t('address')} <span className="text-xs font-semibold text-cyan-600 dark:text-cyan-300">({t('optional')})</span>
               </label>
               <input
                 type="text"
@@ -522,7 +500,7 @@ export function AddEmployee() {
 
             <div className="relative" onClick={(event) => event.stopPropagation()}>
               <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
-                {t('department')}
+                {t('department')} <span className="text-xs font-semibold text-cyan-600 dark:text-cyan-300">({t('optional')})</span>
               </label>
               <input
                 name="department"
@@ -532,6 +510,7 @@ export function AddEmployee() {
                   setShowDepartmentOptions(true);
                 }}
                 onFocus={() => setShowDepartmentOptions(true)}
+                placeholder={t('noDepartment')}
                 className="w-full px-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100"
               />
               {fieldError('department')}
@@ -581,10 +560,11 @@ export function AddEmployee() {
             </div>
 
             <div>
-              <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
-                {t('grossSalary')}
-              </label>
-              <div className="flex gap-3">
+              <div className="mb-2 grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
+                <span className="block text-sm font-bold text-cyan-800 dark:text-cyan-200">{t('grossSalary')}</span>
+                <span className="block text-[11px] font-black text-cyan-700 dark:text-cyan-300">{t('taxRatePercentage')}</span>
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
                 <input
                   type="number"
                   name="salary"
@@ -593,7 +573,7 @@ export function AddEmployee() {
                   min="0.01"
                   step="0.01"
                   required
-                  className="min-w-0 flex-1 px-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100 placeholder-cyan-600/50 dark:placeholder-cyan-400/50"
+                  className="min-w-0 px-4 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100 placeholder-cyan-600/50 dark:placeholder-cyan-400/50"
                 />
                 <input
                   type="number"
@@ -604,7 +584,7 @@ export function AddEmployee() {
                   max="100"
                   step="0.01"
                   required
-                  className="w-28 px-3 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100"
+                  className="w-full px-3 py-3 rounded-xl aero-input outline-none transition-all text-cyan-900 dark:text-cyan-100"
                   placeholder={t('taxPercent')}
                   title={t('taxRatePercentage')}
                 />
@@ -659,7 +639,7 @@ export function AddEmployee() {
             <div className="relative" onClick={(event) => event.stopPropagation()}>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200">
-                  {t('manager')}
+                  {t('manager')} <span className="text-xs font-semibold text-cyan-600 dark:text-cyan-300">({t('optional')})</span>
                 </label>
                 <button
                   type="button"
@@ -732,7 +712,7 @@ export function AddEmployee() {
                 }}
               />
               <span className="text-sm font-bold text-cyan-800 dark:text-cyan-100">{t('clickToUploadDocuments')}</span>
-              <span className="mt-1 block text-xs font-semibold text-cyan-600 dark:text-cyan-300">Optional</span>
+              <span className="mt-1 block text-xs font-semibold text-cyan-600 dark:text-cyan-300">{t('optional')}</span>
             </label>
             {contractFiles.length > 0 && (
               <div className="mt-3 space-y-2">

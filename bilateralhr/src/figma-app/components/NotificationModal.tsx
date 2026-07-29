@@ -60,6 +60,7 @@ export function NotificationModal({ notification, user, onClose, onChanged }: No
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [salaryRecommendation, setSalaryRecommendation] = useState<'yes' | 'no'>('yes');
   const [salaryRecommendationComment, setSalaryRecommendationComment] = useState('');
+  const [proposalResponseError, setProposalResponseError] = useState('');
   const [salaryResponseError, setSalaryResponseError] = useState('');
 
   useEffect(() => {
@@ -118,10 +119,13 @@ export function NotificationModal({ notification, user, onClose, onChanged }: No
   const handleAcceptProposal = async () => {
     if (!request) return;
     setIsSubmitting(true);
+    setProposalResponseError('');
     try {
       await acceptRequestProposal(request.id);
       onChanged?.();
       onClose();
+    } catch (error) {
+      setProposalResponseError(error instanceof Error ? error.message : 'The proposal could not be answered.');
     } finally {
       setIsSubmitting(false);
     }
@@ -130,10 +134,13 @@ export function NotificationModal({ notification, user, onClose, onChanged }: No
   const handleRejectProposal = async () => {
     if (!request) return;
     setIsSubmitting(true);
+    setProposalResponseError('');
     try {
       await rejectRequestProposal(request.id);
       onChanged?.();
       onClose();
+    } catch (error) {
+      setProposalResponseError(error instanceof Error ? error.message : 'The proposal could not be answered.');
     } finally {
       setIsSubmitting(false);
     }
@@ -261,23 +268,30 @@ export function NotificationModal({ notification, user, onClose, onChanged }: No
             )}
 
             {canRespondToProposal && (
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <button
-                  onClick={handleAcceptProposal}
-                  disabled={isSubmitting}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl border-2 border-white/50 bg-gradient-to-b from-emerald-300 to-emerald-600 px-5 py-3 font-black text-white shadow-xl shadow-emerald-500/35 transition hover:scale-[1.02] disabled:opacity-60"
-                >
-                  <Check className="h-5 w-5" />
-                  {t('acceptNewTerms')}
-                </button>
-                <button
-                  onClick={handleRejectProposal}
-                  disabled={isSubmitting}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl border-2 border-white/50 bg-gradient-to-b from-red-300 to-red-600 px-5 py-3 font-black text-white shadow-xl shadow-red-500/30 transition hover:scale-[1.02] disabled:opacity-60"
-                >
-                  <X className="h-5 w-5" />
-                  {t('declineProposal')}
-                </button>
+              <div className="space-y-3">
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  <button
+                    onClick={handleAcceptProposal}
+                    disabled={isSubmitting}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl border-2 border-white/50 bg-gradient-to-b from-emerald-300 to-emerald-600 px-5 py-3 font-black text-white shadow-xl shadow-emerald-500/35 transition hover:scale-[1.02] disabled:opacity-60"
+                  >
+                    <Check className="h-5 w-5" />
+                    {t('acceptNewTerms')}
+                  </button>
+                  <button
+                    onClick={handleRejectProposal}
+                    disabled={isSubmitting}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl border-2 border-white/50 bg-gradient-to-b from-red-300 to-red-600 px-5 py-3 font-black text-white shadow-xl shadow-red-500/30 transition hover:scale-[1.02] disabled:opacity-60"
+                  >
+                    <X className="h-5 w-5" />
+                    {t('declineProposal')}
+                  </button>
+                </div>
+                {proposalResponseError && (
+                  <p className="rounded-xl bg-red-50/75 px-4 py-3 text-sm font-black text-red-700 dark:bg-red-950/25 dark:text-red-200">
+                    {proposalResponseError}
+                  </p>
+                )}
               </div>
             )}
 

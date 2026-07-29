@@ -10,6 +10,7 @@ import { getLeaveDates } from '../../utils/leaveRules';
 import { greetingKeyForCurrentTime } from '../../utils/greeting';
 import type { Employee, Request } from '../../types';
 import { AeroIcon } from '../../components/AeroIcon';
+import { playAppSound } from '../../utils/sounds';
 
 type DashboardPanel = 'employees' | 'requests' | 'leaves';
 
@@ -113,6 +114,7 @@ export function HRDashboard() {
   }, [selectedPanel, employees.length, pendingRequests.length, employeesOnLeaveThisWeek.length]);
 
   const togglePanel = (panel: DashboardPanel) => {
+    playAppSound('droplet');
     setSelectedPanel((current) => current === panel ? null : panel);
   };
 

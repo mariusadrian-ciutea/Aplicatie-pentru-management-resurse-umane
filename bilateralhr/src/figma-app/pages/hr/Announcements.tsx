@@ -5,6 +5,7 @@ import { createAnnouncement, fetchAnnouncements, fetchDepartments, fetchEmployee
 import type { Announcement, Department, Employee } from '../../types';
 import { PageInfoButton } from '../../components/PageInfoButton';
 import { AeroIcon } from '../../components/AeroIcon';
+import { playAppSound } from '../../utils/sounds';
 
 export function Announcements() {
   const { t, formatDate } = useLanguage();
@@ -48,20 +49,36 @@ export function Announcements() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (
+      !title.trim() ||
+      !content.trim() ||
+      (targetType === 'department' && !selectedDepartment) ||
+      (targetType === 'specific' && selectedEmployees.length === 0)
+    ) {
+      setHistoryMessage(t('fixValidationErrors'));
+      playAppSound('actionFailed');
+      return;
+    }
     const department = departments.find((item) => item.id === selectedDepartment);
-    await createAnnouncement({
-      title,
-      content,
-      targetAudience: targetType,
-      departmentId: targetType === 'department' ? selectedDepartment : undefined,
-      departmentName: targetType === 'department' ? department?.name : undefined,
-      targetIds: targetType === 'specific' ? selectedEmployees : undefined,
-    });
-    setTitle('');
-    setContent('');
-    setTargetType('all');
-    setSelectedDepartment('');
-    setSelectedEmployees([]);
+    try {
+      await createAnnouncement({
+        title,
+        content,
+        targetAudience: targetType,
+        departmentId: targetType === 'department' ? selectedDepartment : undefined,
+        departmentName: targetType === 'department' ? department?.name : undefined,
+        targetIds: targetType === 'specific' ? selectedEmployees : undefined,
+      });
+      setTitle('');
+      setContent('');
+      setTargetType('all');
+      setSelectedDepartment('');
+      setSelectedEmployees([]);
+      playAppSound('actionCompleted');
+    } catch (error) {
+      setHistoryMessage(error instanceof Error ? error.message : t('requestSubmitFailed'));
+      playAppSound('actionFailed');
+    }
   };
 
   const toggleEmployee = (employeeId: string) => {
@@ -143,7 +160,7 @@ export function Announcements() {
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
             <div>
               <label className="block text-sm font-bold text-cyan-800 dark:text-cyan-200 mb-2">
                 {t('title')}

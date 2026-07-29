@@ -17,6 +17,7 @@ import { ProfileAvatar } from '../../components/ProfileAvatar';
 import type { AttendanceRecord, Employee, EmployeeWorkSchedule, WorkTimeException } from '../../types';
 import { PageInfoButton } from '../../components/PageInfoButton';
 import { AeroIcon } from '../../components/AeroIcon';
+import { playAppSound } from '../../utils/sounds';
 
 function durationLabel(hours: number) {
   const totalMinutes = Math.round(Math.max(0, hours) * 60);
@@ -131,8 +132,10 @@ export function ManagerAttendance() {
     setError('');
     try {
       await approveAttendanceRecord(record, user.id);
+      playAppSound('actionCompleted');
     } catch (approveError) {
       setError(approveError instanceof Error ? approveError.message : 'Could not approve attendance.');
+      playAppSound('actionFailed');
     } finally {
       setApprovingId(null);
     }
@@ -180,6 +183,9 @@ export function ManagerAttendance() {
               const record = recordsByEmployeeId.get(employee.id);
               const overtimeRecords = overtimeRecordsByEmployeeId.get(employee.id) ?? [];
               const running = record ? isAttendanceStillRunning(record, now) : false;
+              const workedHours = record ? attendanceWorkedHours(record, now) : 0;
+              const workNormHours = employee.workNormHours ?? 8;
+              const incompleteNorm = Boolean(record && !running && workedHours + 0.01 < workNormHours);
               const absence = exceptionForEmployee(employee.id, 'unmotivated_absence');
               const lateArrival = exceptionForEmployee(employee.id, 'late_arrival');
               const scheduledWorkday = isScheduledWorkday(employee.id, selectedDate);
@@ -218,8 +224,16 @@ export function ManagerAttendance() {
                         ) : null}
                         <div className="rounded-lg border border-cyan-200/60 bg-white/60 px-2.5 py-1.5 dark:border-cyan-600/30 dark:bg-cyan-950/45">
                           <p className="text-[9px] font-black uppercase text-cyan-600 dark:text-cyan-300">{t('workedHours')}</p>
-                          <p className="text-xs font-black text-cyan-900 dark:text-cyan-100">{durationLabel(attendanceWorkedHours(record, now))}</p>
+                          <p className="text-xs font-black text-cyan-900 dark:text-cyan-100">{durationLabel(workedHours)}</p>
                         </div>
+                        {incompleteNorm ? (
+                          <p className="rounded-full border border-orange-300/80 bg-gradient-to-b from-orange-50/95 to-amber-100/85 px-2.5 py-1.5 text-xs font-black text-orange-700 shadow-sm shadow-orange-400/20 dark:border-orange-400/45 dark:from-orange-950/45 dark:to-amber-900/30 dark:text-orange-100">
+                            <span className="flex items-center gap-1.5">
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              {t('incompleteWorkNorm', { worked: durationLabel(workedHours), norm: durationLabel(workNormHours) })}
+                            </span>
+                          </p>
+                        ) : null}
                         {running ? (
                           <p className="rounded-full border border-cyan-300/60 bg-cyan-50/70 px-2.5 py-1.5 text-xs font-black text-cyan-700 dark:bg-cyan-950/50 dark:text-cyan-200"><span className="flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" />{t('workingNow')}</span></p>
                         ) : record.approvalStatus === 'approved' ? (

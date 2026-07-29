@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Link } from 'react-router';
-import { BadgeCheck, Briefcase, Camera, Clock, CreditCard, FileSpreadsheet, FileText, IdCard, Pencil, Save, Trash2, Upload, User, X } from 'lucide-react';
+import { BadgeCheck, Briefcase, Building2, Camera, Clock, CreditCard, IdCard, Pencil, Save, Trash2, Upload, User, X } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useCurrency } from '../../contexts/CurrencyContext';
@@ -12,6 +11,7 @@ import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { greetingKeyForCurrentTime } from '../../utils/greeting';
 import { AeroIcon } from '../../components/AeroIcon';
 import { forgetProfilePicture, rememberProfilePicture, resolveProfilePicture } from '../../utils/profilePictures';
+import { playAppSound } from '../../utils/sounds';
 
 type EditableField = 'phone' | 'address';
 
@@ -72,10 +72,10 @@ export function EmployeeDashboard() {
     name: employee?.name || user?.name || t('employee'),
     status: employee?.status || 'default',
     position: employee?.position || t('notAvailable'),
+    department: employee?.departmentId ? employee.department : t('noDepartment'),
     workNormHours: employee?.workNormHours,
     salaryGross: employee?.salary,
     salaryNet: employee?.salaryNet,
-    contractType: employee?.contractType || t('notAvailable'),
   }), [employee, user, t]);
 
   useEffect(() => {
@@ -112,6 +112,7 @@ export function EmployeeDashboard() {
   const profilePictureIds = [user.id, user.profileId, employee?.id, employee?.profileId];
 
   const openPhotoModal = () => {
+    playAppSound('droplet');
     setPhotoDraft(profilePicture || null);
     setPhotoZoom(1);
     setPhotoOffsetX(0);
@@ -194,12 +195,10 @@ export function EmployeeDashboard() {
 
   const personalInfo = [
     [t('employeeCode'), employee?.employeeCode],
-    [t('profileId'), employee?.profileId],
     [t('email'), employee?.email || user.email],
     ['CNP', employee?.cnp],
     [t('phone'), employee?.phone, 'phone'],
     [t('address'), employee?.address, 'address'],
-    [t('department'), employee?.department],
     [t('manager'), employee?.managerName],
     [t('hireDate'), employee?.hireDate ? formatDate(new Date(employee.hireDate)) : undefined],
     [t('annualLeaveDays'), employee?.annualLeaveDays === undefined
@@ -210,10 +209,10 @@ export function EmployeeDashboard() {
   const mainCards = [
     { label: t('status'), value: t(profile.status), icon: BadgeCheck },
     { label: t('position'), value: profile.position, icon: Briefcase },
+    { label: t('department'), value: profile.department, icon: Building2 },
     { label: t('workNorm'), value: profile.workNormHours === undefined ? t('notAvailable') : t('hoursPerDay', { hours: profile.workNormHours }), icon: Clock },
     { label: t('grossSalary'), value: formatMoney(profile.salaryGross, { fallback: t('notAvailable') }), icon: CreditCard },
     { label: t('netSalary'), value: formatMoney(profile.salaryNet, { fallback: t('notAvailable') }), icon: CreditCard },
-    { label: t('contractType'), value: profile.contractType, icon: FileText },
   ];
 
   return (
@@ -269,7 +268,10 @@ export function EmployeeDashboard() {
           <button
             ref={personalInfoButtonRef}
             type="button"
-            onClick={() => setShowPersonalInfo((current) => !current)}
+            onClick={() => {
+              playAppSound('droplet');
+              setShowPersonalInfo((current) => !current);
+            }}
             className="w-full cursor-pointer rounded-xl border border-cyan-300/40 bg-white/50 p-3 text-left shadow-sm transition hover:border-cyan-300/80 hover:bg-white/75 hover:shadow-lg hover:shadow-cyan-500/20 dark:bg-cyan-900/30 dark:hover:bg-cyan-900/45 sm:col-span-2"
           >
             <div className="flex items-center gap-3">
@@ -283,20 +285,6 @@ export function EmployeeDashboard() {
             </div>
           </button>
 
-          {user.role === 'manager' && (
-            <Link
-              to="/manager/reports"
-              className="w-full cursor-pointer rounded-xl border border-cyan-300/40 bg-gradient-to-br from-white/60 via-cyan-100/60 to-blue-200/55 p-3 text-left shadow-sm transition hover:border-cyan-300/80 hover:bg-white/80 hover:shadow-lg hover:shadow-cyan-500/20 dark:border-cyan-500/25 dark:from-cyan-950/55 dark:via-blue-950/35 dark:to-slate-950/40 sm:col-span-2"
-            >
-              <div className="flex items-center gap-3">
-                <AeroIcon icon={FileSpreadsheet} size="small" variant="emerald" />
-                <div>
-                  <p className="text-base font-bold text-cyan-900 dark:text-cyan-100">{t('teamReports')}</p>
-                  <p className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">{t('downloadExcel')}</p>
-                </div>
-              </div>
-            </Link>
-          )}
         </div>
       </div>
 

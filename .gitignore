@@ -1,2 +1,10 @@
 *.rar
-*.rar
+
+# Environment files
+.env
+.env.*
+backend/.env
+bilateralhr/.env*
+
+# Local uploaded documents/files
+backend/uploads/

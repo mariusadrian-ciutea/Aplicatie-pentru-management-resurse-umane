@@ -39,6 +39,7 @@ export function Reports() {
   const [year, setYear] = useState(currentYear);
   const [reports, setReports] = useState<HRReports | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reportError, setReportError] = useState('');
   const [workedView, setWorkedView] = useState<'employee' | 'department'>('employee');
 
   const yearOptions = useMemo(
@@ -48,22 +49,32 @@ export function Reports() {
 
   useEffect(() => {
     let cancelled = false;
-    const loadReports = async () => {
-      setLoading(true);
-      const data = await fetchHrReports(year);
-      if (!cancelled) {
-        setReports(data);
-        setLoading(false);
+    const loadReports = async (showLoading = false) => {
+      if (showLoading) {
+        setLoading(true);
+      }
+      try {
+        const data = await fetchHrReports(year);
+        if (!cancelled) {
+          setReports(data);
+          setReportError('');
+          setLoading(false);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setReportError(error instanceof Error ? error.message : t('reportLoadFailed'));
+          setLoading(false);
+        }
       }
     };
 
-    loadReports();
-    const unsubscribe = subscribeToDataChanges(loadReports);
+    loadReports(true);
+    const unsubscribe = subscribeToDataChanges(() => loadReports(false));
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [year]);
+  }, [t, year]);
 
   const tenureData = (reports?.tenureDistribution ?? []).map((item) => ({
     ...item,
@@ -84,6 +95,23 @@ export function Reports() {
   const monthlyLeaveUsage = (reports?.monthlyLeaveUsage ?? []).map((item) => ({ ...item, label: monthLabel(item.month) }));
   const overtimeMonthly = (reports?.overtimeMonthly ?? []).map((item) => ({ ...item, label: monthLabel(item.month) }));
   const absencesMonthly = (reports?.absencesMonthly ?? []).map((item) => ({ ...item, label: monthLabel(item.month) }));
+  const departmentName = (name: string) => (!name || name === 'Unassigned' || name === 'noDepartment' ? t('noDepartment') : name);
+  const departmentDistribution = (reports?.departmentDistribution ?? []).map((item) => ({
+    ...item,
+    department: departmentName(item.department),
+  }));
+  const averageSalaryByDepartment = (reports?.averageSalaryByDepartment ?? []).map((item) => ({
+    ...item,
+    department: departmentName(item.department),
+  }));
+  const workedHoursByEmployee = (reports?.workedHoursByEmployee ?? []).map((item) => ({
+    ...item,
+    department: departmentName(item.department),
+  }));
+  const workedHoursByDepartment = (reports?.workedHoursByDepartment ?? []).map((item) => ({
+    ...item,
+    department: departmentName(item.department),
+  }));
   const salaryStats = reports?.salaryStats;
   const compactMoney = (value: number) => formatMoney(value, { compact: true, maximumFractionDigits: 1 });
 
@@ -101,7 +129,11 @@ export function Reports() {
           </select>
         </div>
 
-        {loading || !reports ? (
+        {reportError && !loading && !reports ? (
+          <div className="aero-glass flex min-h-80 items-center justify-center rounded-3xl px-6 text-center text-lg font-black text-red-700 dark:text-red-200">
+            {reportError}
+          </div>
+        ) : loading || !reports ? (
           <div className="aero-glass flex min-h-80 items-center justify-center rounded-3xl text-lg font-black text-cyan-800 dark:text-cyan-100">
             {t('loading')}
           </div>
@@ -143,8 +175,8 @@ export function Reports() {
                 <PieChart>
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend />
-                  <Pie data={reports.departmentDistribution} dataKey="employees" nameKey="department" outerRadius={105} innerRadius={48} paddingAngle={3}>
-                    {reports.departmentDistribution.map((_, index) => <Cell key={index} fill={colors[index % colors.length]} />)}
+                  <Pie data={departmentDistribution} dataKey="employees" nameKey="department" outerRadius={105} innerRadius={48} paddingAngle={3}>
+                    {departmentDistribution.map((_, index) => <Cell key={index} fill={colors[index % colors.length]} />)}
                   </Pie>
                 </PieChart>
               </ResponsiveContainer>
@@ -188,7 +220,7 @@ export function Reports() {
 
             <ChartCard title={t('averageSalaryByDepartment')}>
               <ResponsiveContainer width="100%" height={330}>
-                <BarChart data={reports.averageSalaryByDepartment}>
+                <BarChart data={averageSalaryByDepartment}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(14, 165, 233, 0.18)" />
                   <XAxis dataKey="department" />
                   <YAxis tickFormatter={compactMoney} />
@@ -256,7 +288,7 @@ export function Reports() {
                 ))}
               </div>
               <ResponsiveContainer width="100%" height={305}>
-                <BarChart data={workedView === 'employee' ? reports.workedHoursByEmployee.slice(0, 10) : reports.workedHoursByDepartment}>
+                <BarChart data={workedView === 'employee' ? workedHoursByEmployee.slice(0, 10) : workedHoursByDepartment}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(14, 165, 233, 0.18)" />
                   <XAxis dataKey={workedView === 'employee' ? 'employee' : 'department'} hide={workedView === 'employee'} />
                   <YAxis />
@@ -309,7 +341,7 @@ export function Reports() {
             <TableCard title={t('workedHoursByEmployee')}>
               <ReportTable
                 headers={[t('employee'), t('department'), t('hours')]}
-                rows={reports.workedHoursByEmployee.map((item) => [
+                rows={workedHoursByEmployee.map((item) => [
                   item.employee,
                   item.department,
                   formatNumber(item.hours),

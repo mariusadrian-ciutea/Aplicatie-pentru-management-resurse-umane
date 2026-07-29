@@ -5,11 +5,13 @@ import ExcelJS from "exceljs";
 import express from "express";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import path from "path";
-import { Pool, type PoolClient } from "pg";
+import { Pool, types, type PoolClient } from "pg";
 import { fileURLToPath } from "url";
 import { hashPassword, signToken, verifyPassword, verifyToken } from "./security.js";
 
 dotenv.config();
+
+types.setTypeParser(1082, (value) => value);
 
 const app = express();
 const port = Number(process.env.PORT ?? 4001);
@@ -28,7 +30,7 @@ const pool = new Pool({
 const allowedTables = {
   profiles: ["id", "email", "full_name", "role", "avatar_url", "preferred_language", "preferred_theme", "created_at", "updated_at"],
   departments: ["id", "name", "icon_key", "description", "created_at", "updated_at", "manager_id"],
-  employees: ["id", "profile_id", "employee_code", "first_name", "last_name", "cnp", "email", "phone", "address", "department_id", "position", "salary_gross", "salary_net", "hire_date", "contract_type", "work_norm_hours", "annual_leave_days", "manager_id", "status", "termination_date", "created_at", "updated_at"],
+  employees: ["id", "profile_id", "employee_code", "first_name", "last_name", "cnp", "email", "phone", "address", "department_id", "position", "salary_gross", "salary_net", "hire_date", "work_norm_hours", "annual_leave_days", "manager_id", "status", "termination_date", "created_at", "updated_at"],
   employment_contracts: ["id", "employee_id", "contract_number", "document_path", "created_at", "updated_at"],
   salary_history: ["id", "employee_id", "old_salary_gross", "new_salary_gross", "old_salary_net", "new_salary_net", "reason", "changed_by", "effective_date", "created_at"],
   requests: ["id", "employee_id", "type", "status", "details", "start_date", "end_date", "requested_salary_gross", "routed_to_role", "assigned_to_employee_id", "decided_by", "decision_comment", "rejection_reason", "submitted_at", "decided_at", "created_at", "updated_at"],
@@ -171,7 +173,7 @@ function eachDate(from: string, to: string) {
   const cursor = new Date(`${from}T12:00:00`);
   const end = new Date(`${to}T12:00:00`);
   while (cursor <= end) {
-    dates.push(cursor.toISOString().slice(0, 10));
+    dates.push(localDateString(cursor));
     cursor.setDate(cursor.getDate() + 1);
     if (dates.length > 370) {
       throw new Error("Attendance date range cannot exceed 370 days.");
@@ -408,13 +410,13 @@ async function syncAttendanceExceptions(client: PoolClient, employeeIds: string[
         const lateMinutes = Math.max(0, Math.round((new Date(attendance.check_in_at).getTime() - scheduledStart.getTime()) / 60_000));
         await deleteAutomaticException(client, employeeId, "unmotivated_absence", date);
         if (lateMinutes > 0) {
-          await upsertAutomaticException(client, employeeId, "late_arrival", date, lateMinutes / 60, `Check-in was recorded ${lateMinutes} minute(s) after ${entry.startTime}.`);
+          await upsertAutomaticException(client, employeeId, "late_arrival", date, lateMinutes / 60, `Intrarea a fost înregistrată cu ${lateMinutes} minut(e) după ${entry.startTime}.`);
         } else {
           await deleteAutomaticException(client, employeeId, "late_arrival", date);
         }
       } else if (now >= scheduledEnd) {
         await deleteAutomaticException(client, employeeId, "late_arrival", date);
-        await upsertAutomaticException(client, employeeId, "unmotivated_absence", date, normHours, `No check-in was recorded for the scheduled workday starting at ${entry.startTime}.`);
+        await upsertAutomaticException(client, employeeId, "unmotivated_absence", date, normHours, `Nu a fost înregistrată intrarea pentru ziua de lucru programată să înceapă la ${entry.startTime}.`);
       }
     }
   }
@@ -1494,6 +1496,85 @@ app.post("/api/auth/login", async (req, res) => {
   res.json({ token, user });
 });
 
+app.post("/api/auth/employee-signup", async (req, res) => {
+  const email = String(req.body?.email ?? "").trim().toLowerCase();
+  const password = String(req.body?.password ?? "");
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    res.status(400).json({ message: "Enter a valid email address." });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ message: "Password must contain at least 6 characters." });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const existingAccount = await client.query(
+      `
+        SELECT 1 FROM local_auth_users WHERE lower(email) = lower($1)
+        UNION ALL
+        SELECT 1 FROM profiles WHERE lower(email) = lower($1)
+        LIMIT 1
+      `,
+      [email],
+    );
+    if (existingAccount.rows[0]) {
+      throw new Error("An account with this email already exists.");
+    }
+
+    const profileId = randomUUID();
+    const fullName = email
+      .split("@")[0]
+      .replace(/[._-]+/g, " ")
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    const { passwordHash, passwordSalt } = hashPassword(password);
+
+    await client.query(
+      `
+        INSERT INTO profiles (id, email, full_name, role)
+        VALUES ($1, $2, $3, 'employee')
+      `,
+      [profileId, email, fullName],
+    );
+    const authUser = await client.query(
+      `
+        INSERT INTO local_auth_users (profile_id, email, password_hash, password_salt, password_reset_required)
+        VALUES ($1, $2, $3, $4, false)
+        RETURNING id
+      `,
+      [profileId, email, passwordHash, passwordSalt],
+    );
+
+    await client.query("COMMIT");
+
+    const user = await buildAppUser(profileId);
+    if (!user) {
+      res.status(500).json({ message: "The account was created, but the profile could not be loaded." });
+      return;
+    }
+
+    const token = signToken(
+      {
+        sub: authUser.rows[0].id,
+        profileId,
+        email,
+      },
+      authSecret,
+    );
+
+    res.status(201).json({ token, user });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    res.status(400).json({ message: error instanceof Error ? error.message : "The employee account could not be created." });
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/api/auth/me", async (req, res) => {
   const token = authHeaderToken(req.headers.authorization);
   if (!token) {
@@ -1927,6 +2008,157 @@ app.put("/api/hr/employee-schedules/:employeeId", async (req, res) => {
     res.json({ schedule: rows[0] });
   } catch (error) {
     res.status(400).json({ message: error instanceof Error ? error.message : "Could not save employee schedule." });
+  }
+});
+
+app.post("/api/requests/:requestId/proposal-response", async (req, res) => {
+  const client = await pool.connect();
+
+  try {
+    const user = await authenticatedUser(req);
+    if (!user) {
+      throw new Error("Authentication is required.");
+    }
+
+    const requestId = String(req.params.requestId ?? "");
+    const action = String(req.body?.action ?? "");
+    if (action !== "accept" && action !== "reject") {
+      throw new Error("Unsupported proposal response.");
+    }
+
+    await client.query("BEGIN");
+
+    const requestResult = await client.query(
+      `
+        SELECT
+          r.id,
+          r.employee_id,
+          r.type,
+          r.status,
+          r.start_date,
+          r.end_date,
+          r.assigned_to_employee_id,
+          e.first_name,
+          e.last_name,
+          manager.profile_id AS manager_profile_id
+        FROM requests r
+        JOIN employees e ON e.id = r.employee_id
+        LEFT JOIN employees manager ON manager.id = COALESCE(r.assigned_to_employee_id, e.manager_id)
+        WHERE r.id = $1
+        FOR UPDATE OF r
+      `,
+      [requestId],
+    );
+    const request = requestResult.rows[0];
+    if (!request) {
+      throw new Error("Request not found.");
+    }
+    if (String(request.employee_id) !== user.id) {
+      throw new Error("Only the employee who created the request can answer this proposal.");
+    }
+    if (String(request.status) !== "in_review") {
+      throw new Error("This request is no longer waiting for an employee response.");
+    }
+    if (String(request.type) !== "paid_leave" && String(request.type) !== "medical_leave") {
+      throw new Error("Only leave proposals can be answered from this action.");
+    }
+
+    const dateResult = await client.query(
+      `
+        SELECT approved_date
+        FROM request_approved_dates
+        WHERE request_id = $1
+        ORDER BY approved_date
+      `,
+      [requestId],
+    );
+    const proposedDates = dateResult.rows
+      .map((row) => databaseDateOnly(row.approved_date))
+      .filter(Boolean);
+    const fallbackDates = request.start_date
+      ? eachDate(databaseDateOnly(request.start_date), databaseDateOnly(request.end_date ?? request.start_date))
+      : [];
+    const dates = Array.from(new Set(proposedDates.length ? proposedDates : fallbackDates)).sort();
+
+    if (action === "accept" && dates.length === 0) {
+      throw new Error("There are no proposed leave dates to accept.");
+    }
+
+    const newStatus = action === "accept" ? "approved" : "rejected";
+    await client.query(
+      `
+        UPDATE requests
+        SET
+          status = $2::request_status,
+          decided_by = $3,
+          decided_at = CURRENT_TIMESTAMP,
+          decision_comment = $4,
+          rejection_reason = $5,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1
+      `,
+      [
+        requestId,
+        newStatus,
+        user.profileId,
+        action === "accept" ? "Employee accepted the proposed leave dates." : "Employee rejected the proposed leave dates.",
+        action === "reject" ? "Employee rejected the manager proposal." : null,
+      ],
+    );
+
+    await client.query("DELETE FROM leave_days WHERE request_id = $1", [requestId]);
+    if (action === "accept") {
+      await client.query(
+        `
+          INSERT INTO leave_days (employee_id, request_id, leave_type, leave_date)
+          SELECT $1, $2, $3::leave_type, unnest($4::date[])
+          ON CONFLICT (employee_id, leave_date)
+          DO UPDATE SET request_id = EXCLUDED.request_id, leave_type = EXCLUDED.leave_type
+        `,
+        [
+          request.employee_id,
+          requestId,
+          String(request.type) === "medical_leave" ? "medical" : "paid",
+          dates,
+        ],
+      );
+    }
+
+    await client.query(
+      `
+        UPDATE notifications
+        SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
+        WHERE related_request_id = $1
+          AND recipient_profile_id = $2
+      `,
+      [requestId, user.profileId],
+    );
+
+    if (request.manager_profile_id) {
+      const employeeName = `${request.first_name ?? ""} ${request.last_name ?? ""}`.trim() || user.name;
+      await client.query(
+        `
+          INSERT INTO notifications (recipient_profile_id, title, body, related_request_id)
+          VALUES ($1, $2, $3, $4)
+        `,
+        [
+          request.manager_profile_id,
+          action === "accept" ? "Proposal accepted" : "Proposal rejected",
+          action === "accept"
+            ? `${employeeName} accepted the proposed leave dates.`
+            : `${employeeName} rejected the proposed leave dates.`,
+          requestId,
+        ],
+      );
+    }
+
+    await client.query("COMMIT");
+    res.json({ ok: true });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    res.status(400).json({ message: error instanceof Error ? error.message : "Could not answer proposal." });
+  } finally {
+    client.release();
   }
 });
 
@@ -2457,78 +2689,72 @@ app.get("/api/manager/attendance-overview", async (req, res) => {
 
 const managerReportDefinitions = {
   "team-attendance": {
-    title: "Team attendance",
+    title: "Pontaj echipă",
     filename: "raport-pontaj-echipa",
     columns: [
-      { key: "employee_code", header: "Cod angajat" },
       { key: "employee", header: "Angajat" },
       { key: "department", header: "Departament" },
       { key: "attendance_date", header: "Data" },
       { key: "session_type", header: "Tip sesiune" },
-      { key: "check_in", header: "Check-in" },
-      { key: "check_out", header: "Check-out" },
+      { key: "check_in", header: "Ora intrării" },
+      { key: "check_out", header: "Ora ieșirii" },
       { key: "worked_hours", header: "Ore lucrate" },
       { key: "overtime_hours", header: "Ore suplimentare" },
-      { key: "approval_status", header: "Status validare" },
+      { key: "approval_status", header: "Stare validare" },
     ],
   },
   overtime: {
-    title: "Overtime",
+    title: "Ore suplimentare",
     filename: "raport-ore-suplimentare",
     columns: [
-      { key: "employee_code", header: "Cod angajat" },
       { key: "employee", header: "Angajat" },
       { key: "attendance_date", header: "Data" },
-      { key: "check_in", header: "Check-in" },
-      { key: "check_out", header: "Check-out" },
+      { key: "check_in", header: "Ora intrării" },
+      { key: "check_out", header: "Ora ieșirii" },
       { key: "overtime_hours", header: "Ore suplimentare" },
-      { key: "approval_status", header: "Status validare" },
+      { key: "approval_status", header: "Stare validare" },
     ],
   },
   "late-absences": {
-    title: "Late arrivals and absences",
+    title: "Întârzieri și absențe",
     filename: "raport-intarzieri-absente",
     columns: [
-      { key: "employee_code", header: "Cod angajat" },
       { key: "employee", header: "Angajat" },
       { key: "exception_date", header: "Data" },
       { key: "type", header: "Tip" },
       { key: "hours", header: "Ore" },
       { key: "reason", header: "Motiv" },
-      { key: "status", header: "Status" },
+      { key: "status", header: "Stare" },
     ],
   },
   "team-leaves": {
-    title: "Team leaves",
+    title: "Concedii echipă",
     filename: "raport-concedii-echipa",
     columns: [
-      { key: "employee_code", header: "Cod angajat" },
       { key: "employee", header: "Angajat" },
       { key: "leave_date", header: "Data" },
       { key: "leave_type", header: "Tip concediu" },
-      { key: "request_status", header: "Status cerere" },
     ],
   },
   "resolved-requests": {
-    title: "Resolved requests",
+    title: "Cereri soluționate",
     filename: "raport-cereri-solutionate",
     columns: [
-      { key: "employee_code", header: "Cod angajat" },
       { key: "employee", header: "Angajat" },
       { key: "type", header: "Tip cerere" },
-      { key: "status", header: "Status" },
+      { key: "status", header: "Stare" },
       { key: "submitted_at", header: "Trimisă la" },
       { key: "decided_at", header: "Soluționată la" },
-      { key: "resolution_hours", header: "Timp soluționare (ore)" },
+      { key: "resolution_time", header: "Timp soluționare" },
       { key: "decided_by", header: "Soluționată de" },
     ],
   },
   availability: {
-    title: "Team availability",
+    title: "Disponibilitate echipă",
     filename: "raport-disponibilitate-echipa",
     columns: [
       { key: "date", header: "Data" },
-      { key: "team_size", header: "Total echipă" },
+      { key: "team_size", header: "Programați" },
       { key: "present", header: "Prezenți" },
       { key: "paid_leave", header: "Concediu de odihnă" },
       { key: "medical_leave", header: "Concediu medical" },
@@ -2548,14 +2774,44 @@ function assertManagerReportType(value: string): ManagerReportType {
   throw new Error("Invalid manager report type.");
 }
 
+function padDatePart(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+function formatDisplayDate(year: number, month: number, day: number) {
+  return `${padDatePart(day)}.${padDatePart(month)}.${year}`;
+}
+
 function sqlDateOnly(value: unknown) {
-  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value ?? "").slice(0, 10);
+  if (!value) return "";
+
+  if (value instanceof Date) {
+    return formatDisplayDate(value.getFullYear(), value.getMonth() + 1, value.getDate());
+  }
+
+  const text = String(value);
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    return formatDisplayDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  }
+
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? text : formatDisplayDate(date.getFullYear(), date.getMonth() + 1, date.getDate());
 }
 
 function sqlDateTime(value: unknown) {
   if (!value) return "";
   const date = value instanceof Date ? value : new Date(String(value));
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString().replace("T", " ").slice(0, 16);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${formatDisplayDate(date.getFullYear(), date.getMonth() + 1, date.getDate())} | ${padDatePart(date.getHours())}:${padDatePart(date.getMinutes())}`;
+}
+
+function formatDurationSeconds(value: unknown) {
+  const totalSeconds = Math.max(Math.round(Number(value ?? 0)), 0);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${hours} ore, ${minutes} minute, ${seconds} secunde`;
 }
 
 function sqlTimeOnly(value: unknown) {
@@ -2585,6 +2841,21 @@ function reportTypeLabel(value: unknown) {
   if (type === "normal") return "Program normal";
   if (type === "overtime") return "Ore suplimentare";
   return type;
+}
+
+function reportReasonLabel(value: unknown) {
+  const reason = String(value ?? "");
+  const lateArrival = reason.match(/^Check-in was recorded (.+) minute\(s\) after (.+)\.$/);
+  if (lateArrival) {
+    return `Intrarea a fost înregistrată cu ${lateArrival[1]} minut(e) după ${lateArrival[2]}.`;
+  }
+
+  const absence = reason.match(/^No check-in was recorded for the scheduled workday starting at (.+)\.$/);
+  if (absence) {
+    return `Nu a fost înregistrată intrarea pentru ziua de lucru programată să înceapă la ${absence[1]}.`;
+  }
+
+  return reason;
 }
 
 async function getManagerReportEmployeeIds(managerEmployeeId: string, employeeId?: string) {
@@ -2625,7 +2896,6 @@ async function loadManagerReportRows(
     const { rows } = await pool.query(
       `
         SELECT
-          e.employee_code,
           CONCAT(e.first_name, ' ', e.last_name) AS employee,
           COALESCE(d.name, 'Fără departament') AS department,
           ar.attendance_date,
@@ -2647,7 +2917,6 @@ async function loadManagerReportRows(
     );
 
     return rows.map((row) => ({
-      employee_code: row.employee_code ?? "",
       employee: row.employee,
       department: row.department,
       attendance_date: sqlDateOnly(row.attendance_date),
@@ -2664,7 +2933,6 @@ async function loadManagerReportRows(
     const { rows } = await pool.query(
       `
         SELECT
-          e.employee_code,
           CONCAT(e.first_name, ' ', e.last_name) AS employee,
           wte.exception_date,
           wte.type,
@@ -2682,12 +2950,11 @@ async function loadManagerReportRows(
     );
 
     return rows.map((row) => ({
-      employee_code: row.employee_code ?? "",
       employee: row.employee,
       exception_date: sqlDateOnly(row.exception_date),
       type: reportTypeLabel(row.type),
       hours: Number(row.hours ?? 0),
-      reason: row.reason ?? "",
+      reason: reportReasonLabel(row.reason),
       status: reportStatusLabel(row.status),
     }));
   }
@@ -2696,14 +2963,11 @@ async function loadManagerReportRows(
     const { rows } = await pool.query(
       `
         SELECT
-          e.employee_code,
           CONCAT(e.first_name, ' ', e.last_name) AS employee,
           ld.leave_date,
-          ld.leave_type,
-          r.status AS request_status
+          ld.leave_type
         FROM leave_days ld
         INNER JOIN employees e ON e.id = ld.employee_id
-        LEFT JOIN requests r ON r.id = ld.request_id
         WHERE ld.employee_id = ANY($1::uuid[])
           AND ld.leave_date BETWEEN $2 AND $3
         ORDER BY ld.leave_date DESC, employee, ld.leave_type
@@ -2712,11 +2976,9 @@ async function loadManagerReportRows(
     );
 
     return rows.map((row) => ({
-      employee_code: row.employee_code ?? "",
       employee: row.employee,
       leave_date: sqlDateOnly(row.leave_date),
       leave_type: reportTypeLabel(row.leave_type === "paid" ? "paid_leave" : "medical_leave"),
-      request_status: reportStatusLabel(row.request_status),
     }));
   }
 
@@ -2724,84 +2986,130 @@ async function loadManagerReportRows(
     const { rows } = await pool.query(
       `
         SELECT
-          e.employee_code,
           CONCAT(e.first_name, ' ', e.last_name) AS employee,
           r.type,
           r.status,
           r.submitted_at,
           r.decided_at,
-          ROUND((EXTRACT(EPOCH FROM (r.decided_at - r.submitted_at)) / 3600)::numeric, 2) AS resolution_hours,
+          EXTRACT(EPOCH FROM (r.decided_at - r.submitted_at)) AS resolution_seconds,
           COALESCE(p.full_name, '') AS decided_by
         FROM requests r
         INNER JOIN employees e ON e.id = r.employee_id
         LEFT JOIN profiles p ON p.id = r.decided_by
         WHERE r.employee_id = ANY($1::uuid[])
           AND r.decided_at IS NOT NULL
-          AND r.decided_at::date BETWEEN $2 AND $3
+          AND (r.decided_at AT TIME ZONE 'Europe/Bucharest')::date BETWEEN $2::date AND $3::date
         ORDER BY r.decided_at DESC, employee
       `,
       [employeeIds, from, to],
     );
 
     return rows.map((row) => ({
-      employee_code: row.employee_code ?? "",
       employee: row.employee,
       type: reportTypeLabel(row.type),
       status: reportStatusLabel(row.status),
       submitted_at: sqlDateTime(row.submitted_at),
       decided_at: sqlDateTime(row.decided_at),
-      resolution_hours: Number(row.resolution_hours ?? 0),
+      resolution_time: formatDurationSeconds(row.resolution_seconds),
       decided_by: row.decided_by ?? "",
     }));
   }
 
-  const { rows } = await pool.query(
-    `
-      WITH days AS (
-        SELECT generate_series($2::date, $3::date, interval '1 day')::date AS day
-      ),
-      team_size AS (
-        SELECT COUNT(*)::int AS total
-        FROM employees
-        WHERE id = ANY($1::uuid[])
-      )
-      SELECT
-        days.day AS date,
-        team_size.total AS team_size,
-        COUNT(DISTINCT ar.employee_id) FILTER (WHERE ar.session_type = 'normal')::int AS present,
-        COUNT(DISTINCT ld.employee_id) FILTER (WHERE ld.leave_type = 'paid')::int AS paid_leave,
-        COUNT(DISTINCT ld.employee_id) FILTER (WHERE ld.leave_type = 'medical')::int AS medical_leave,
-        COUNT(DISTINCT wte.employee_id) FILTER (WHERE wte.type = 'unmotivated_absence')::int AS absences
-      FROM days
-      CROSS JOIN team_size
-      LEFT JOIN attendance_records ar
-        ON ar.attendance_date = days.day
-       AND ar.employee_id = ANY($1::uuid[])
-      LEFT JOIN leave_days ld
-        ON ld.leave_date = days.day
-       AND ld.employee_id = ANY($1::uuid[])
-      LEFT JOIN work_time_exceptions wte
-        ON wte.exception_date = days.day
-       AND wte.employee_id = ANY($1::uuid[])
-      GROUP BY days.day, team_size.total
-      ORDER BY days.day DESC
-    `,
-    [employeeIds, from, to],
-  );
+  const dates = eachDate(from, to);
+  const [employeeResult, scheduleResult, attendanceResult, leaveResult, exceptionResult] = await Promise.all([
+    pool.query(
+      "SELECT id, hire_date FROM employees WHERE id = ANY($1::uuid[])",
+      [employeeIds],
+    ),
+    pool.query(
+      `
+        SELECT employee_id, mode, weekly_schedule, effective_from,
+          rotation_anchor_date, rotation_work_days, rotation_off_days, rotation_start_time
+        FROM employee_work_schedules
+        WHERE employee_id = ANY($1::uuid[])
+      `,
+      [employeeIds],
+    ),
+    pool.query(
+      `
+        SELECT DISTINCT employee_id, attendance_date
+        FROM attendance_records
+        WHERE employee_id = ANY($1::uuid[])
+          AND attendance_date BETWEEN $2 AND $3
+          AND session_type = 'normal'
+      `,
+      [employeeIds, from, to],
+    ),
+    pool.query(
+      `
+        SELECT employee_id, leave_date, leave_type
+        FROM leave_days
+        WHERE employee_id = ANY($1::uuid[])
+          AND leave_date BETWEEN $2 AND $3
+      `,
+      [employeeIds, from, to],
+    ),
+    pool.query(
+      `
+        SELECT employee_id, exception_date
+        FROM work_time_exceptions
+        WHERE employee_id = ANY($1::uuid[])
+          AND exception_date BETWEEN $2 AND $3
+          AND type = 'unmotivated_absence'
+      `,
+      [employeeIds, from, to],
+    ),
+  ]);
 
-  return rows.map((row) => {
-    const paidLeave = Number(row.paid_leave ?? 0);
-    const medicalLeave = Number(row.medical_leave ?? 0);
-    const absences = Number(row.absences ?? 0);
-    const teamSize = Number(row.team_size ?? 0);
+  const schedules = new Map(scheduleResult.rows.map((row) => [String(row.employee_id), {
+    mode: String(row.mode ?? "fixed"),
+    weeklySchedule: row.weekly_schedule as WeeklySchedule,
+    effectiveFrom: databaseDateOnly(row.effective_from),
+    rotationAnchorDate: row.rotation_anchor_date ? databaseDateOnly(row.rotation_anchor_date) : undefined,
+    rotationWorkDays: Number(row.rotation_work_days ?? 1),
+    rotationOffDays: Number(row.rotation_off_days ?? 1),
+    rotationStartTime: String(row.rotation_start_time ?? "09:00"),
+  }]));
+  const attendanceDays = new Set(attendanceResult.rows.map((row) => `${row.employee_id}:${databaseDateOnly(row.attendance_date)}`));
+  const paidLeaveDays = new Set(
+    leaveResult.rows
+      .filter((row) => row.leave_type === "paid")
+      .map((row) => `${row.employee_id}:${databaseDateOnly(row.leave_date)}`),
+  );
+  const medicalLeaveDays = new Set(
+    leaveResult.rows
+      .filter((row) => row.leave_type === "medical")
+      .map((row) => `${row.employee_id}:${databaseDateOnly(row.leave_date)}`),
+  );
+  const absenceDays = new Set(exceptionResult.rows.map((row) => `${row.employee_id}:${databaseDateOnly(row.exception_date)}`));
+
+  return dates.reverse().map((date) => {
+    const scheduledEmployeeIds = employeeResult.rows
+      .filter((employee) => {
+        const employeeId = String(employee.id);
+        const schedule = schedules.get(employeeId);
+        const hireDate = databaseDateOnly(employee.hire_date);
+        return Boolean(
+          date >= hireDate
+            && (!schedule?.effectiveFrom || date >= schedule.effectiveFrom)
+            && scheduledEntryForDate(schedule, date),
+        );
+      })
+      .map((employee) => String(employee.id));
+
+    const scheduledKeys = scheduledEmployeeIds.map((employeeId) => `${employeeId}:${date}`);
+    const paidLeave = scheduledKeys.filter((key) => paidLeaveDays.has(key)).length;
+    const medicalLeave = scheduledKeys.filter((key) => medicalLeaveDays.has(key)).length;
+    const absences = scheduledKeys.filter((key) => absenceDays.has(key)).length;
+
     return {
-      date: sqlDateOnly(row.date),
-      team_size: teamSize,
-      present: Number(row.present ?? 0),
+      date: sqlDateOnly(date),
+      team_size: scheduledEmployeeIds.length,
+      present: scheduledKeys.filter((key) => attendanceDays.has(key)).length,
       paid_leave: paidLeave,
       medical_leave: medicalLeave,
       absences,
-      available: Math.max(teamSize - paidLeave - medicalLeave - absences, 0),
+      available: Math.max(scheduledEmployeeIds.length - paidLeave - medicalLeave - absences, 0),
     };
   });
 }
